@@ -995,7 +995,7 @@ impl TaskDetailsPanelView {
                                     .text_color(colors.text_muted)
                                     .child(self.t("dialog-details-verify-algorithm")),
                             )
-                            .child(algo_control),
+                            .child(div().flex().items_start().child(algo_control)),
                     )
                     .child(div().flex().items_center().gap_2().child(
                         if let Some((pending_req, _, _)) = pending_state {

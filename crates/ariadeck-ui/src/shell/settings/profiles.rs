@@ -645,19 +645,21 @@ impl SettingsPanelView {
                         .child(Input::new(&self.settings_inputs.profile_secret)),
                 )
                 .child(
-                    KitButton::new("toggle-clear-profile-secret")
-                        .label(if secret_cleared {
-                            self.t("settings-profile-secret-keep")
-                        } else if has_secret {
-                            self.t("settings-profile-secret-remove")
-                        } else {
-                            self.t("settings-profile-secret-none")
-                        })
-                        .accessibility_label(self.t("settings-profile-secret-toggle-aria"))
-                        .disabled(!has_secret && !secret_cleared)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_clear_profile_rpc_secret(window, cx);
-                        })),
+                    div().flex().items_start().child(
+                        KitButton::new("toggle-clear-profile-secret")
+                            .label(if secret_cleared {
+                                self.t("settings-profile-secret-keep")
+                            } else if has_secret {
+                                self.t("settings-profile-secret-remove")
+                            } else {
+                                self.t("settings-profile-secret-none")
+                            })
+                            .accessibility_label(self.t("settings-profile-secret-toggle-aria"))
+                            .disabled(!has_secret && !secret_cleared)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_clear_profile_rpc_secret(window, cx);
+                            })),
+                    ),
                 )
                 .into_any_element()
         };
@@ -713,7 +715,7 @@ impl SettingsPanelView {
                             .text_color(colors.text_muted)
                             .child(self.t("ui-profile-kind")),
                     )
-                    .child(kind_control),
+                    .child(div().flex().items_start().child(kind_control)),
             )
             .child(kind_specific_fields)
             .child(

@@ -126,31 +126,31 @@ impl SettingsPanelView {
                 &[("version", FluentValue::from(version.as_str()))],
             ),
         };
-        let update_actions = match &self.update_status {
+        let mut update_actions = div()
+            .debug_selector(|| "about-update-actions".to_string())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .child(update_check_button);
+        match &self.update_status {
             crate::UpdateStatusView::Available {
-                release_url,
-                installer_available,
+                installer_available: true,
                 ..
-            } => {
-                let release_link = Link::new("open-release-page")
-                    .href(release_url.clone())
-                    .child(self.t("settings-update-open-release"));
-                let mut actions = div().flex().flex_row().gap_2().child(release_link);
-                if *installer_available && !self.update_portable {
-                    actions = actions.child(
-                        KitButton::new("download-update-installer")
-                            .primary()
-                            .icon(gpui_kit::component::Icon::new(IconName::Download))
-                            .label(self.t("settings-update-download-install"))
-                            .on_click(cx.listener(|_this, _, _, cx| {
-                                cx.emit(SettingsPanelEvent::DownloadUpdate);
-                            })),
-                    );
-                }
-                actions
+            } if !self.update_portable => {
+                update_actions = update_actions.child(
+                    KitButton::new("download-update-installer")
+                        .primary()
+                        .icon(gpui_kit::component::Icon::new(IconName::Download))
+                        .label(self.t("settings-update-download-install"))
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            cx.emit(SettingsPanelEvent::DownloadUpdate);
+                        })),
+                );
             }
             crate::UpdateStatusView::Downloaded { .. } if !self.update_portable => {
-                div().flex().child(
+                update_actions = update_actions.child(
                     KitButton::new("install-update")
                         .primary()
                         .icon(gpui_kit::component::Icon::new(IconName::Check))
@@ -158,45 +158,111 @@ impl SettingsPanelView {
                         .on_click(cx.listener(|_this, _, _, cx| {
                             cx.emit(SettingsPanelEvent::InstallUpdate);
                         })),
-                )
+                );
             }
-            _ => div(),
-        };
+            _ => {}
+        }
+
         let update_details = match &self.update_status {
             crate::UpdateStatusView::Downloading {
                 downloaded_bytes,
-                total_bytes: Some(total),
+                total_bytes,
                 ..
-            } if *total > 0 => {
-                let percent = ((*downloaded_bytes as f32 / *total as f32).clamp(0.0, 1.0)) * 100.0;
-                div().w_full().pt_1().child(
-                    KitProgress::new("update-download-progress")
-                        .value(percent)
-                        .xsmall()
-                        .color(colors.progress_download),
+            } => {
+                let (percent, indeterminate) = match total_bytes {
+                    Some(total) if *total > 0 => (
+                        ((*downloaded_bytes as f32 / *total as f32).clamp(0.0, 1.0)) * 100.0,
+                        false,
+                    ),
+                    _ => (0.0, true),
+                };
+                Some(
+                    div()
+                        .id("update-download-details")
+                        .debug_selector(|| "about-update-download-details".to_string())
+                        .w_full()
+                        .py_3()
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            KitProgress::new("update-download-progress")
+                                .value(percent)
+                                .loading(indeterminate)
+                                .xsmall()
+                                .color(colors.progress_download),
+                        )
+                        .into_any_element(),
                 )
             }
-            crate::UpdateStatusView::Available { title, notes, .. } => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
+            crate::UpdateStatusView::Available {
+                title,
+                notes,
+                release_url,
+                ..
+            } => {
+                let has_notes = !notes.trim().is_empty();
+                Some(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.clone()),
+                        .id("update-available-details")
+                        .debug_selector(|| "about-update-available-details".to_string())
+                        .w_full()
+                        .mt_3()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.surface)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.text_primary)
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    Link::new("open-release-page")
+                                        .flex_none()
+                                        .text_xs()
+                                        .href(release_url.clone())
+                                        .child(self.t("settings-update-open-release")),
+                                ),
+                        )
+                        .when(has_notes, |card| {
+                            card.child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(colors.text_muted)
+                                    .child(notes.clone()),
+                            )
+                        })
+                        .into_any_element(),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors.text_muted)
-                        .child(notes.clone()),
-                ),
-            crate::UpdateStatusView::Failed(error) => div()
-                .text_sm()
-                .text_color(colors.danger)
-                .child(error.clone()),
-            _ => div(),
+            }
+            crate::UpdateStatusView::Failed(error) => Some(
+                div()
+                    .id("update-error-details")
+                    .debug_selector(|| "about-update-error-details".to_string())
+                    .w_full()
+                    .mt_3()
+                    .child(Alert::error("update-check-error", error.clone()).xsmall())
+                    .into_any_element(),
+            ),
+            _ => None,
         };
 
         let mut sections = vec![
@@ -238,23 +304,20 @@ impl SettingsPanelView {
             ),
         ];
         if self.update_enabled {
-            sections.push((
-                SettingsSectionId::AboutUpdates,
-                settings_section_owned(self.t("settings-update-title"), colors).child(
+            let mut section = settings_section_owned(self.t("settings-update-title"), colors)
+                .child(
                     settings_section_row_owned(
                         self.t("settings-update-status"),
                         Some(update_info),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(update_check_button)
-                            .child(update_actions)
-                            .child(update_details),
+                        update_actions,
                         colors,
-                    ),
-                ),
-            ));
+                    )
+                    .debug_selector(|| "about-update-status-row".to_string()),
+                );
+            if let Some(details) = update_details {
+                section = section.child(details);
+            }
+            sections.push((SettingsSectionId::AboutUpdates, section));
         }
         sections.push((
             SettingsSectionId::SettingsTransfer,

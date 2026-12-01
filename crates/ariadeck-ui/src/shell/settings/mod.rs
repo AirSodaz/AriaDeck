@@ -1253,6 +1253,7 @@ impl SettingsPanelView {
         let active_id = self.active_anchor_section(sections);
         let mut rail = div()
             .id("settings-anchor-rail")
+            .debug_selector(|| "settings-anchor-rail".to_string())
             .w(px(164.0))
             .flex_none()
             .px_3()
@@ -1293,15 +1294,9 @@ impl SettingsPanelView {
                     .focus_visible(|style| style.border_color(colors.focus_ring))
                     .px_2()
                     .py_1p5()
-                    .rounded_sm()
-                    .border_l_2()
-                    .border_color(if is_active {
-                        colors.accent
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .rounded_md()
                     .bg(if is_active {
-                        with_alpha(colors.accent, 0.08)
+                        with_alpha(colors.accent, 0.12)
                     } else {
                         gpui::transparent_black()
                     })
@@ -1507,7 +1502,7 @@ impl Render for SettingsPanelView {
         }
 
         let show_anchor_rail =
-            section_metas.len() >= 2 && f32::from(window.viewport_size().width) >= 980.0;
+            section_metas.len() >= 2 && f32::from(window.viewport_size().width) >= 1140.0;
         let category_content = animate_fade_settle(
             div()
                 .id(SharedString::from(format!(
@@ -2174,6 +2169,8 @@ fn settings_section_row_owned(
     div()
         .min_h(px(64.0))
         .py_3()
+        .flex()
+        .items_center()
         .border_b_1()
         .border_color(colors.border)
         .child(settings_row_owned(label, description, control, colors))
@@ -2187,6 +2184,8 @@ fn settings_section_info_row_owned(
     div()
         .min_h(px(48.0))
         .py_3()
+        .flex()
+        .items_center()
         .border_b_1()
         .border_color(colors.border)
         .child(settings_info_row_owned(label, value, colors))

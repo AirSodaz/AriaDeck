@@ -505,7 +505,7 @@ pub(crate) fn detail_line(
         .gap_3()
         .child(
             div()
-                .w(px(76.0))
+                .w(px(100.0))
                 .flex_none()
                 .text_xs()
                 .text_color(colors.text_muted)
@@ -535,7 +535,7 @@ pub(crate) fn detail_line_with_action(
         .gap_3()
         .child(
             div()
-                .w(px(76.0))
+                .w(px(100.0))
                 .flex_none()
                 .text_xs()
                 .text_color(colors.text_muted)
@@ -945,13 +945,17 @@ pub(crate) fn settings_row_owned(
     let label = label.into();
     let description = description.map(Into::into);
     div()
+        .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap_4()
+        .justify_between()
+        .gap_x_4()
+        .gap_y_2()
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(200.0))
                 .flex()
                 .flex_col()
                 .gap_0p5()
@@ -960,7 +964,7 @@ pub(crate) fn settings_row_owned(
                     col.child(div().text_xs().text_color(colors.text_muted).child(desc))
                 }),
         )
-        .child(div().flex_none().child(control))
+        .child(div().flex_none().max_w_full().child(control))
 }
 
 /// Read-only label + value row for About and other non-editable info panels.
@@ -972,8 +976,9 @@ pub(crate) fn settings_info_row_owned(
     let label = label.into();
     let value = value.into();
     div()
+        .w_full()
         .flex()
-        .items_start()
+        .items_center()
         .gap_4()
         .child(
             div()
@@ -985,10 +990,11 @@ pub(crate) fn settings_info_row_owned(
         )
         .child(
             div()
-                .flex_none()
+                .min_w_0()
                 .max_w(px(320.0))
                 .text_sm()
                 .text_color(colors.text_secondary)
+                .text_right()
                 .child(value),
         )
 }

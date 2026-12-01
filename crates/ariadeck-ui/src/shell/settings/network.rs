@@ -1005,6 +1005,8 @@ impl SettingsPanelView {
         settings_section_owned(self.t("settings-network-header-presets"), colors)
             .child(
                 div()
+                    .mt_3()
+                    .mb_3()
                     .text_xs()
                     .text_color(colors.text_muted)
                     .child(self.t("settings-header-presets-desc")),
@@ -1261,7 +1263,8 @@ impl SettingsPanelView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .py_2()
+                    .pt_3()
+                    .pb_3()
                     .child(
                         div()
                             .text_xs()

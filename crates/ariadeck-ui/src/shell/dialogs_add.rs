@@ -1982,18 +1982,22 @@ impl Render for AddDownloadDialogView {
                                 .gap_2()
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .truncate()
                                         .text_xs()
                                         .text_color(colors.text_secondary)
                                         .child(summary),
                                 )
                                 .child(
-                                    Checkbox::new("toggle-add-mirror-rewrite")
-                                        .checked(self.use_mirror_rewrite)
-                                        .label(self.t("dialog-add-mirror-enable"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_mirror_rewrite(cx);
-                                        })),
+                                    div().flex_none().child(
+                                        Checkbox::new("toggle-add-mirror-rewrite")
+                                            .checked(self.use_mirror_rewrite)
+                                            .label(self.t("dialog-add-mirror-enable"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_mirror_rewrite(cx);
+                                            })),
+                                    ),
                                 ),
                         )
                     })
@@ -2066,7 +2070,7 @@ impl Render for AddDownloadDialogView {
                     }
                 }),
             )
-            .child(input_mode_control)
+            .child(div().flex().items_start().child(input_mode_control))
             .child(category_picker)
             .child(mode_section)
             .when(!self.results.is_empty(), |element| {

@@ -407,6 +407,7 @@ impl SettingsPanelView {
             .child(
                 div()
                     .pt_4()
+                    .pb_2()
                     .max_w(px(760.0))
                     .flex()
                     .flex_col()
@@ -456,39 +457,41 @@ impl SettingsPanelView {
                                 .flex_1()
                                 .min_w_0(),
                             ),
-                    )
-                    .child(settings_section_row_owned(
-                        self.t("settings-file-allocation"),
-                        Some(self.t("settings-file-allocation-desc")),
-                        allocation_control,
-                        colors,
-                    ))
-                    .child(settings_section_row_owned(
-                        self.t("settings-integrity-check"),
-                        Some(self.t("settings-integrity-check-desc")),
-                        Switch::new("toggle-check-integrity")
-                            .checked(draft_check_integrity)
-                            .accessibility_label(if draft_check_integrity {
-                                self.t("settings-integrity-check-disable")
-                            } else {
-                                self.t("settings-integrity-check-enable")
-                            })
-                            .disabled(pending)
-                            .on_change(move |_, _, cx| {
-                                integrity_panel
-                                    .update(cx, |panel, cx| {
-                                        panel.toggle_check_integrity(cx);
-                                    })
-                                    .ok();
-                            }),
-                        colors,
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.text_muted)
-                            .child(self.t("settings-transfer-policy-hint")),
                     ),
+            )
+            .child(settings_section_row_owned(
+                self.t("settings-file-allocation"),
+                Some(self.t("settings-file-allocation-desc")),
+                allocation_control,
+                colors,
+            ))
+            .child(settings_section_row_owned(
+                self.t("settings-integrity-check"),
+                Some(self.t("settings-integrity-check-desc")),
+                Switch::new("toggle-check-integrity")
+                    .checked(draft_check_integrity)
+                    .accessibility_label(if draft_check_integrity {
+                        self.t("settings-integrity-check-disable")
+                    } else {
+                        self.t("settings-integrity-check-enable")
+                    })
+                    .disabled(pending)
+                    .on_change(move |_, _, cx| {
+                        integrity_panel
+                            .update(cx, |panel, cx| {
+                                panel.toggle_check_integrity(cx);
+                            })
+                            .ok();
+                    }),
+                colors,
+            ))
+            .child(
+                div()
+                    .pt_3()
+                    .max_w(px(760.0))
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(self.t("settings-transfer-policy-hint")),
             );
         vec![
             (SettingsSectionId::SpeedLimits, speed_section),
@@ -538,102 +541,112 @@ impl SettingsPanelView {
         });
         let enable_panel = cx.entity().downgrade();
         let auto_panel = cx.entity().downgrade();
-        settings_section_owned(self.t("settings-tracker-list"), colors).child(
-            div()
-                .pt_4()
-                .max_w(px(760.0))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
+        settings_section_owned(self.t("settings-tracker-list"), colors)
+            .child(
+                div()
+                    .mt_3()
+                    .mb_1()
+                    .max_w(px(760.0))
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(self.t("settings-tracker-list-desc")),
+            )
+            .child(settings_section_row_owned(
+                self.t("settings-tracker-enabled"),
+                Some(self.t("settings-tracker-enabled-desc")),
+                Switch::new("toggle-tracker-enabled")
+                    .checked(enabled)
+                    .accessibility_label(self.t("settings-tracker-enabled-aria"))
+                    .disabled(pending)
+                    .on_change(move |_, _, cx| {
+                        enable_panel
+                            .update(cx, |panel, cx| panel.toggle_tracker_list_enabled(cx))
+                            .ok();
+                    }),
+                colors,
+            ))
+            .child(settings_section_row_owned(
+                self.t("settings-tracker-source"),
+                Some(self.t("settings-tracker-source-desc")),
+                source_control,
+                colors,
+            ))
+            .when(custom, |section| {
+                section.child(
                     div()
-                        .text_xs()
-                        .text_color(colors.text_muted)
-                        .child(self.t("settings-tracker-list-desc")),
-                )
-                .child(settings_section_row_owned(
-                    self.t("settings-tracker-enabled"),
-                    Some(self.t("settings-tracker-enabled-desc")),
-                    Switch::new("toggle-tracker-enabled")
-                        .checked(enabled)
-                        .accessibility_label(self.t("settings-tracker-enabled-aria"))
-                        .disabled(pending)
-                        .on_change(move |_, _, cx| {
-                            enable_panel
-                                .update(cx, |panel, cx| panel.toggle_tracker_list_enabled(cx))
-                                .ok();
-                        }),
-                    colors,
-                ))
-                .child(settings_section_row_owned(
-                    self.t("settings-tracker-source"),
-                    Some(self.t("settings-tracker-source-desc")),
-                    source_control,
-                    colors,
-                ))
-                .when(custom, |section| {
-                    section.child(settings_labeled_input(
-                        self.t("settings-tracker-custom-url"),
-                        &self.settings_inputs.tracker_custom_url,
-                        colors,
-                    ))
-                })
-                .child(settings_section_row_owned(
-                    self.t("settings-tracker-auto-refresh"),
-                    Some(self.t("settings-tracker-auto-refresh-desc")),
-                    Switch::new("toggle-tracker-auto-refresh")
-                        .checked(auto_refresh)
-                        .accessibility_label(self.t("settings-tracker-auto-refresh-aria"))
-                        .disabled(pending)
-                        .on_change(move |_, _, cx| {
-                            auto_panel
-                                .update(cx, |panel, cx| panel.toggle_tracker_list_auto_refresh(cx))
-                                .ok();
-                        }),
-                    colors,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            KitButton::new("refresh-tracker-list")
-                                .label(self.t("settings-tracker-refresh"))
-                                .accessibility_label(self.t("settings-tracker-refresh-aria"))
-                                .disabled(pending)
-                                .loading(self.pending_tracker_refresh)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_tracker_list_refresh(cx);
-                                })),
-                        )
-                        .child(div().text_xs().text_color(colors.text_muted).child(
-                            match last_refreshed {
-                                Some(ts) => self.t_args(
-                                    "settings-tracker-last-refreshed",
-                                    &[
-                                        ("count", FluentValue::from(tracker_count as i64)),
-                                        ("when", FluentValue::from(ts)),
-                                    ],
-                                ),
-                                None => self.t_args(
-                                    "settings-tracker-never-refreshed",
-                                    &[("count", FluentValue::from(tracker_count as i64))],
-                                ),
-                            },
+                        .pt_3()
+                        .pb_3()
+                        .max_w(px(760.0))
+                        .child(settings_labeled_input(
+                            self.t("settings-tracker-custom-url"),
+                            &self.settings_inputs.tracker_custom_url,
+                            colors,
                         )),
                 )
-                .child(settings_labeled_input(
-                    self.t("settings-tracker-list-text"),
-                    &self.settings_inputs.tracker_list_text,
-                    colors,
-                ))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(colors.text_muted)
-                        .child(self.t("settings-tracker-list-hint")),
-                ),
-        )
+            })
+            .child(settings_section_row_owned(
+                self.t("settings-tracker-auto-refresh"),
+                Some(self.t("settings-tracker-auto-refresh-desc")),
+                Switch::new("toggle-tracker-auto-refresh")
+                    .checked(auto_refresh)
+                    .accessibility_label(self.t("settings-tracker-auto-refresh-aria"))
+                    .disabled(pending)
+                    .on_change(move |_, _, cx| {
+                        auto_panel
+                            .update(cx, |panel, cx| panel.toggle_tracker_list_auto_refresh(cx))
+                            .ok();
+                    }),
+                colors,
+            ))
+            .child(
+                div()
+                    .pt_3()
+                    .max_w(px(760.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                KitButton::new("refresh-tracker-list")
+                                    .label(self.t("settings-tracker-refresh"))
+                                    .accessibility_label(self.t("settings-tracker-refresh-aria"))
+                                    .disabled(pending)
+                                    .loading(self.pending_tracker_refresh)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_tracker_list_refresh(cx);
+                                    })),
+                            )
+                            .child(div().text_xs().text_color(colors.text_muted).child(
+                                match last_refreshed {
+                                    Some(ts) => self.t_args(
+                                        "settings-tracker-last-refreshed",
+                                        &[
+                                            ("count", FluentValue::from(tracker_count as i64)),
+                                            ("when", FluentValue::from(ts)),
+                                        ],
+                                    ),
+                                    None => self.t_args(
+                                        "settings-tracker-never-refreshed",
+                                        &[("count", FluentValue::from(tracker_count as i64))],
+                                    ),
+                                },
+                            )),
+                    )
+                    .child(settings_labeled_input(
+                        self.t("settings-tracker-list-text"),
+                        &self.settings_inputs.tracker_list_text,
+                        colors,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child(self.t("settings-tracker-list-hint")),
+                    ),
+            )
     }
 }

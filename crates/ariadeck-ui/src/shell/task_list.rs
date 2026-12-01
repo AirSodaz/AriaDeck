@@ -28,7 +28,8 @@ impl AppShell {
             .flex()
             .items_center()
             .gap_3()
-            .px_3()
+            // Match row horizontal inset: row has 1px border + px_3 (12px) = 13px.
+            .px(px(13.0))
             .border_b_1()
             .border_color(colors.border)
             .bg(colors.toolbar_surface)
@@ -38,6 +39,7 @@ impl AppShell {
             .child(
                 div()
                     .id("select-all-tasks")
+                    .debug_selector(|| "task-header-select-all".to_string())
                     .role(Role::CheckBox)
                     .aria_label(match selection_state {
                         Toggled::True => self.t("action-clear-selection"),
@@ -78,7 +80,13 @@ impl AppShell {
 
         match layout {
             TaskLayoutMode::Wide => header
-                .child(div().flex_1().min_w_0().child(self.t("ui-col-name")))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "task-header-col-name".to_string())
+                        .child(self.t("ui-col-name")),
+                )
                 .child(
                     div()
                         .w(px(132.0))
@@ -210,66 +218,88 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .px_4()
                     .bg(colors.toolbar_surface)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap_2()
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.t(self.query.filter.message_key())),
-                            )
-                            .child(
-                                div()
-                                    .font_features(tabular_numbers())
-                                    .text_xs()
-                                    .text_color(colors.text_muted)
-                                    .child(self.t_count(
-                                        "visible-task-count",
-                                        u64::try_from(task_count).unwrap_or(u64::MAX),
-                                    )),
-                            )
-                            .when(selected_count > 0 || hidden_selected_count > 0, |element| {
-                                element.child(
-                                    div()
-                                        .font_features(tabular_numbers())
-                                        .text_xs()
-                                        .text_color(colors.text_secondary)
-                                        .child(if hidden_selected_count > 0 {
-                                            self.t_args(
-                                                "selected-task-count-with-hidden",
-                                                &[
-                                                    (
-                                                        "selected",
-                                                        FluentValue::from(
-                                                            i64::try_from(selected_count)
-                                                                .unwrap_or(i64::MAX),
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "hidden",
-                                                        FluentValue::from(
-                                                            i64::try_from(hidden_selected_count)
-                                                                .unwrap_or(i64::MAX),
-                                                        ),
-                                                    ),
-                                                ],
+                                    .min_w_0()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(self.t(self.query.filter.message_key())),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_features(tabular_numbers())
+                                            .text_xs()
+                                            .text_color(colors.text_muted)
+                                            .child(self.t_count(
+                                                "visible-task-count",
+                                                u64::try_from(task_count).unwrap_or(u64::MAX),
+                                            )),
+                                    )
+                                    .when(
+                                        selected_count > 0 || hidden_selected_count > 0,
+                                        |element| {
+                                            element.child(
+                                                div()
+                                                    .font_features(tabular_numbers())
+                                                    .text_xs()
+                                                    .text_color(colors.text_secondary)
+                                                    .child(if hidden_selected_count > 0 {
+                                                        self.t_args(
+                                                            "selected-task-count-with-hidden",
+                                                            &[
+                                                                (
+                                                                    "selected",
+                                                                    FluentValue::from(
+                                                                        i64::try_from(
+                                                                            selected_count,
+                                                                        )
+                                                                        .unwrap_or(i64::MAX),
+                                                                    ),
+                                                                ),
+                                                                (
+                                                                    "hidden",
+                                                                    FluentValue::from(
+                                                                        i64::try_from(
+                                                                            hidden_selected_count,
+                                                                        )
+                                                                        .unwrap_or(i64::MAX),
+                                                                    ),
+                                                                ),
+                                                            ],
+                                                        )
+                                                    } else {
+                                                        self.t_count(
+                                                            "selected-task-count",
+                                                            u64::try_from(selected_count)
+                                                                .unwrap_or(u64::MAX),
+                                                        )
+                                                    }),
                                             )
-                                        } else {
-                                            self.t_count(
-                                                "selected-task-count",
-                                                u64::try_from(selected_count).unwrap_or(u64::MAX),
-                                            )
-                                        }),
-                                )
-                            })
+                                        },
+                                    ),
+                            )
                             .child(self.render_list_controls(cx)),
                     )
-                    .child(self.render_task_toolbar(selected_count, cx)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(self.render_task_toolbar(selected_count, cx)),
+                    ),
             )
             .child(self.render_task_header(layout, selected_count, cx))
             .child(div().flex_1().min_w_0().min_h_0().child(content));
@@ -1326,7 +1356,14 @@ impl AppShell {
             }))
             .child(
                 div()
+                    .size(px(20.0))
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(index == 0, |el| {
+                        el.debug_selector(|| "task-row-0-checkbox".to_string())
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Checkbox::new(("task-select", task_key))
@@ -1359,9 +1396,15 @@ impl AppShell {
         let status_badge =
             task_status_badge(task.status, self.t(task.status.message_key()), colors);
         let row = match layout {
-            TaskLayoutMode::Wide => {
-                render_task_row_wide(row, task_key, task.status, display, status_badge, colors)
-            }
+            TaskLayoutMode::Wide => render_task_row_wide(
+                row,
+                task_key,
+                index == 0,
+                task.status,
+                display,
+                status_badge,
+                colors,
+            ),
             TaskLayoutMode::Compact => {
                 render_task_row_compact(row, task_key, task.status, display, status_badge, colors)
             }
@@ -1570,6 +1613,7 @@ struct TaskRowDisplay {
 fn render_task_row_wide(
     row: Stateful<Div>,
     task_key: u64,
+    is_first_row: bool,
     status: TaskStatusView,
     display: TaskRowDisplay,
     status_badge: impl IntoElement,
@@ -1579,6 +1623,9 @@ fn render_task_row_wide(
         div()
             .flex_1()
             .min_w_0()
+            .when(is_first_row, |el| {
+                el.debug_selector(|| "task-row-0-col-name".to_string())
+            })
             .flex()
             .flex_col()
             .gap_1()

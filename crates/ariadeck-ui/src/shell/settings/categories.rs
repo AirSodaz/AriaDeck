@@ -298,15 +298,20 @@ impl SettingsPanelView {
                             }),
                     )
                     .when(!is_editing, |row| {
-                        row.child(div().text_xs().text_color(colors.text_muted).child(
-                            if directory.is_empty() {
-                                no_dir.clone()
-                            } else {
-                                directory
-                            },
-                        ))
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child(if directory.is_empty() {
+                                    no_dir.clone()
+                                } else {
+                                    directory
+                                }),
+                        )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(colors.text_muted)
                                 .child(ext_line),
@@ -357,7 +362,14 @@ impl SettingsPanelView {
         }
 
         settings_section_owned(title, colors)
-            .child(div().text_xs().text_color(colors.text_muted).child(desc))
+            .child(
+                div()
+                    .mt_3()
+                    .mb_3()
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child(desc),
+            )
             .child(list)
             .child(
                 div().mt_2().child(

@@ -451,6 +451,7 @@ impl SettingsPanelView {
             ))
             .child(
                 div()
+                    .pt_3()
                     .text_xs()
                     .text_color(colors.text_muted)
                     .child(self.t("settings-tray-hint")),
@@ -484,16 +485,13 @@ impl SettingsPanelView {
                     }),
                 colors,
             ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(colors.text_muted)
-                    .child(if bridge_supported {
-                        self.t("settings-bridge-hint")
-                    } else {
-                        self.t("settings-bridge-unsupported-desc")
-                    }),
-            );
+            .child(div().pt_3().text_xs().text_color(colors.text_muted).child(
+                if bridge_supported {
+                    self.t("settings-bridge-hint")
+                } else {
+                    self.t("settings-bridge-unsupported-desc")
+                },
+            ));
 
         let clipboard_section = settings_section_owned(self.t("settings-clipboard"), colors)
             .child(settings_section_row_owned(
@@ -511,6 +509,7 @@ impl SettingsPanelView {
             ))
             .child(
                 div()
+                    .pt_3()
                     .text_xs()
                     .text_color(colors.text_muted)
                     .child(self.t("settings-clipboard-watch-hint")),

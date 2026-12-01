@@ -2292,3 +2292,136 @@ fn settings_search_jumps_to_category_and_escape_clears_search_before_closing(
         );
     });
 }
+
+#[gpui::test]
+fn about_updates_renders_actions_in_status_row_and_details_below_full_width(
+    cx: &mut TestAppContext,
+) {
+    let (view, mut cx) = open_test_shell(cx, |window, cx| {
+        let mut shell = AppShell::new(Theme::dark(), window, cx);
+        shell.configure_updates(true, false, cx);
+        shell.open_settings(&OpenSettings, window, cx);
+        shell
+    });
+    let panel = view
+        .read_with(&cx, |shell, _| shell.settings_panel().cloned())
+        .expect("settings panel open");
+    panel.update_in(&mut cx, |panel, _, cx| {
+        panel.select_settings_category(SettingsCategory::About, cx);
+    });
+
+    // 1. Current: check actions sit inside the status row with no details block below.
+    view.update(&mut cx, |shell, cx| {
+        shell.request_update_check(cx);
+        let check_id = shell.pending_update_check.expect("check is pending");
+        shell.set_update_check_result(check_id, Ok(None), cx);
+    });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let status_row = cx
+        .debug_bounds("about-update-status-row")
+        .expect("status row bounds");
+    let actions = cx
+        .debug_bounds("about-update-actions")
+        .expect("actions bounds");
+    assert!(actions.origin.y >= status_row.origin.y);
+    assert!(actions.bottom() <= status_row.bottom() + px(1.0));
+    assert!(actions.right() <= status_row.right() + px(1.0));
+    assert!(cx.debug_bounds("about-update-available-details").is_none());
+    assert!(cx.debug_bounds("about-update-download-details").is_none());
+    assert!(cx.debug_bounds("about-update-error-details").is_none());
+
+    // 2. Available: actions remain inside status row; release card spans full width below.
+    view.update(&mut cx, |shell, cx| {
+        shell.request_update_check(cx);
+        let check_id = shell.pending_update_check.expect("check is pending");
+        shell.set_update_check_result(
+            check_id,
+            Ok(Some(crate::UpdateOfferView {
+                version: "0.4.0".into(),
+                title: "AriaDeck 0.4.0".into(),
+                notes: "Release notes line 1\nRelease notes line 2".into(),
+                release_url: "https://github.com/AirSodaz/AriaDeck/releases/tag/v0.4.0".into(),
+                installer_available: true,
+            })),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let status_row = cx
+        .debug_bounds("about-update-status-row")
+        .expect("status row bounds");
+    let actions = cx
+        .debug_bounds("about-update-actions")
+        .expect("actions bounds");
+    let available = cx
+        .debug_bounds("about-update-available-details")
+        .expect("available details bounds");
+    assert!(actions.origin.y >= status_row.origin.y);
+    assert!(actions.bottom() <= status_row.bottom() + px(1.0));
+    assert!(available.origin.y >= status_row.bottom());
+    assert!((available.size.width - status_row.size.width).abs() < px(2.0));
+
+    // 3. Downloading: progress bar spans full width below status row.
+    view.update(&mut cx, |shell, cx| {
+        shell.request_update_download(cx);
+        let download_id = shell.pending_update_download.expect("download is pending");
+        shell.set_update_download_progress(download_id, 500, Some(1000), cx);
+    });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let status_row = cx
+        .debug_bounds("about-update-status-row")
+        .expect("status row bounds");
+    let downloading = cx
+        .debug_bounds("about-update-download-details")
+        .expect("download details bounds");
+    assert!(downloading.origin.y >= status_row.bottom());
+    assert!((downloading.size.width - status_row.size.width).abs() < px(2.0));
+
+    // 4. Failed: error alert spans full width below status row.
+    view.update(&mut cx, |shell, cx| {
+        let download_id = shell.pending_update_download.expect("download is pending");
+        shell.set_update_download_result(download_id, Err("network timeout".into()), cx);
+    });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let status_row = cx
+        .debug_bounds("about-update-status-row")
+        .expect("status row bounds");
+    let failed = cx
+        .debug_bounds("about-update-error-details")
+        .expect("error details bounds");
+    assert!(failed.origin.y >= status_row.bottom());
+    assert!((failed.size.width - status_row.size.width).abs() < px(2.0));
+}
+
+#[gpui::test]
+fn settings_anchor_rail_hides_below_1140px_and_shows_on_wide(cx: &mut TestAppContext) {
+    let (_narrow_view, mut narrow_cx) =
+        open_test_shell_sized(cx, gpui::size(px(980.0), px(800.0)), |window, cx| {
+            let mut shell = AppShell::new(Theme::dark(), window, cx);
+            shell.configure_updates(true, false, cx);
+            shell.open_settings(&OpenSettings, window, cx);
+            shell
+        });
+    narrow_cx.run_until_parked();
+    let _ = narrow_cx.update(|window, cx| window.draw(cx));
+    assert!(narrow_cx.debug_bounds("settings-anchor-rail").is_none());
+
+    let (_wide_view, mut wide_cx) =
+        open_test_shell_sized(cx, gpui::size(px(1280.0), px(800.0)), |window, cx| {
+            let mut shell = AppShell::new(Theme::dark(), window, cx);
+            shell.configure_updates(true, false, cx);
+            shell.open_settings(&OpenSettings, window, cx);
+            shell
+        });
+    wide_cx.run_until_parked();
+    let _ = wide_cx.update(|window, cx| window.draw(cx));
+    assert!(wide_cx.debug_bounds("settings-anchor-rail").is_some());
+}

@@ -913,3 +913,47 @@ fn marquee_drag_updates_selection_and_empty_click_clears_selection(cx: &mut Test
         assert!(shell.selected.is_none());
     });
 }
+
+#[gpui::test]
+fn task_list_header_and_row_columns_align_horizontally(cx: &mut TestAppContext) {
+    let (_view, mut cx) =
+        open_test_shell_sized(cx, gpui::size(px(1280.0), px(800.0)), |window, cx| {
+            let mut shell = AppShell::new(Theme::dark(), window, cx);
+            shell.snapshot = snapshot(3);
+            shell
+        });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let header_checkbox = cx
+        .debug_bounds("task-header-select-all")
+        .expect("header select-all bounds");
+    let row_checkbox = cx
+        .debug_bounds("task-row-0-checkbox")
+        .expect("row 0 checkbox bounds");
+    assert!(
+        (header_checkbox.origin.x - row_checkbox.origin.x).abs() < px(0.5),
+        "header checkbox x ({:?}) != row checkbox x ({:?})",
+        header_checkbox.origin.x,
+        row_checkbox.origin.x
+    );
+    assert!(
+        (header_checkbox.size.width - row_checkbox.size.width).abs() < px(0.5),
+        "header checkbox width ({:?}) != row checkbox width ({:?})",
+        header_checkbox.size.width,
+        row_checkbox.size.width
+    );
+
+    let header_name = cx
+        .debug_bounds("task-header-col-name")
+        .expect("header name col bounds");
+    let row_name = cx
+        .debug_bounds("task-row-0-col-name")
+        .expect("row 0 name col bounds");
+    assert!(
+        (header_name.origin.x - row_name.origin.x).abs() < px(0.5),
+        "header name col x ({:?}) != row name col x ({:?})",
+        header_name.origin.x,
+        row_name.origin.x
+    );
+}
