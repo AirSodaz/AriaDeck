@@ -152,16 +152,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $wixFound = @(
-            (Get-Command candle -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-            "${env:ProgramFiles(x86)}\WiX Toolset v3.11\bin\candle.exe",
-            "$env:ProgramFiles\WiX Toolset v3.11\bin\candle.exe",
-            "$env:WIX\bin\candle.exe"
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $wixFound) {
-            choco install wixtoolset --version=3.14.1.20250415 --no-progress -y
-            if ($LASTEXITCODE -ne 0) { throw "choco install wixtoolset failed (exit $LASTEXITCODE)" }
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $wixExe = Join-Path $dotnetTools "wix.exe"
+          $wixVer = if (Test-Path $wixExe) { (& $wixExe --version 2>$null | Select-Object -First 1) } else { "" }
+          if (-not $wixVer -or $wixVer -notmatch '^5\.0\.2(\+|$)') {
+            dotnet tool update --global wix --version 5.0.2 --allow-downgrade
+            if ($LASTEXITCODE -ne 0) { throw "dotnet tool update wix 5.0.2 failed (exit $LASTEXITCODE)" }
           }
+          if (-not (Test-Path $wixExe)) { throw "wix.exe not found at $wixExe" }
+          Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools
+          Add-Content -Path $env:GITHUB_ENV -Value "ARIADECK_WIX=$wixExe"
+          & $wixExe --version
 
       - name: Package installer and MSI
         shell: pwsh

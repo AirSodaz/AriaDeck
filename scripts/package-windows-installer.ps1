@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Build the AriaDeck Windows installer with Inno Setup 6+ and WiX Toolset v3.
+  Build the AriaDeck Windows installer with Inno Setup 6+ and WiX Toolset v5.
 
 .PARAMETER Arch
   Target Windows architecture ("x64" or "arm64").
@@ -56,14 +56,16 @@ function Find-InnoCompiler {
     throw "Inno Setup 6+ compiler not found. Set ARIADECK_INNO_SETUP to ISCC.exe."
 }
 
-function Find-WixTool {
-    param([string]$ToolName)
-    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
+function Find-WixCli {
+    if ($env:ARIADECK_WIX -and (Test-Path $env:ARIADECK_WIX)) {
+        return $env:ARIADECK_WIX
+    }
+    $cmd = Get-Command wix -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     foreach ($candidate in @(
-        (Join-Path ${env:ProgramFiles(x86)} "WiX Toolset v3.11\bin\$ToolName.exe"),
-        (Join-Path $env:ProgramFiles "WiX Toolset v3.11\bin\$ToolName.exe"),
-        (Join-Path $env:WIX "bin\$ToolName.exe")
+        (Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"),
+        (Join-Path $env:WIX "wix.exe"),
+        (Join-Path $env:WIX "bin\wix.exe")
     )) {
         if ($candidate -and (Test-Path $candidate)) { return $candidate }
     }
@@ -135,17 +137,15 @@ if (-not $SkipInno) {
 }
 
 if (-not $SkipMsi) {
-    $candle = Find-WixTool -ToolName "candle"
-    $light = Find-WixTool -ToolName "light"
-    if (-not $candle -or -not $light) {
-        throw "WiX Toolset v3 (candle.exe and light.exe) not found. Install WiX Toolset v3 (e.g. 'choco install wixtoolset') or pass -SkipMsi."
+    $wix = Find-WixCli
+    if (-not $wix) {
+        throw "WiX Toolset v5 CLI (wix.exe) not found. Install WiX v5 (e.g. 'dotnet tool install --global wix --version 5.0.2') or pass -SkipMsi."
     }
 
     Write-Host "Building MSI using WiX ($Arch)..."
     $objDir = Join-Path $Root "dist\wix-obj-$Arch"
     if (Test-Path $objDir) { Remove-Item -Recurse -Force $objDir }
     New-Item -ItemType Directory -Path $objDir | Out-Null
-    $wixObj = Join-Path $objDir "AriaDeck.wixobj"
     $wxsPath = Join-Path $Root "packaging\windows\AriaDeck.wxs"
     $msiOut = Join-Path $Root "dist\AriaDeck_${Version}_${Arch}_en-US.msi"
 
@@ -155,11 +155,16 @@ if (-not $SkipMsi) {
     while ($parts.Count -lt 3) { $parts += "0" }
     $msiVersion = ($parts[0..2] -join '.')
 
-    & $candle -nologo -arch $Arch "-dAppVersion=$msiVersion" "-dPlatform=$Arch" "-dSourceDir=$Stage" -out $wixObj $wxsPath
-    if ($LASTEXITCODE -ne 0) { throw "WiX candle failed (exit $LASTEXITCODE)" }
-
-    & $light -nologo -sval -out $msiOut $wixObj
-    if ($LASTEXITCODE -ne 0) { throw "WiX light failed (exit $LASTEXITCODE)" }
+    & $wix build --nologo `
+        -arch $Arch `
+        -d "AppVersion=$msiVersion" `
+        -d "Platform=$Arch" `
+        -d "SourceDir=$Stage" `
+        -intermediatefolder $objDir `
+        -pdbtype none `
+        -out $msiOut `
+        $wxsPath
+    if ($LASTEXITCODE -ne 0) { throw "WiX build failed (exit $LASTEXITCODE)" }
 
     if (-not (Test-Path $msiOut)) { throw "Missing MSI output: $msiOut" }
     Invoke-AriaDeckOptionalSign -Path $msiOut -Sign:$Sign
