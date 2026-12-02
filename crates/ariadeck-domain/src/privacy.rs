@@ -50,6 +50,16 @@ pub fn magnet_info_hash(uri: &str) -> Option<String> {
     None
 }
 
+/// Parse `raw` as a URL and clear embedded credentials, query string, and fragment.
+fn parse_redacted_url(raw: &str) -> Option<Url> {
+    let mut parsed = Url::parse(raw.trim()).ok()?;
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed)
+}
+
 /// Redact a download source URI for UI, clipboard, notices, and diagnostics.
 ///
 /// - Magnets collapse to `magnet:?xt=urn:btih:<hash>` (no `tr`/`dn`/tokens).
@@ -64,14 +74,10 @@ pub fn redact_source_uri(uri: &str) -> String {
     if let Some(info_hash) = magnet_info_hash(trimmed) {
         return format!("magnet:?xt=urn:btih:{info_hash}");
     }
-    let Ok(mut parsed) = Url::parse(trimmed) else {
-        return REDACTED_SOURCE_PLACEHOLDER.into();
-    };
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    parsed.to_string()
+    parse_redacted_url(trimmed).map_or_else(
+        || REDACTED_SOURCE_PLACEHOLDER.into(),
+        |parsed| parsed.to_string(),
+    )
 }
 
 /// Redact a BitTorrent tracker announce URI (passkeys often live in path or query).
@@ -85,13 +91,9 @@ pub fn redact_tracker_uri(uri: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let Ok(mut parsed) = Url::parse(trimmed) else {
+    let Some(mut parsed) = parse_redacted_url(trimmed) else {
         return REDACTED_SOURCE_PLACEHOLDER.into();
     };
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
     // Announce tokens are commonly path segments (`/announce/SECRET`). Keep
     // host identity only when the path is non-trivial.
     let path = parsed.path();
@@ -173,14 +175,39 @@ impl DiagnosticSnapshot {
 /// Redact an RPC endpoint URL for Debug/diagnostics (strip userinfo/query/fragment).
 #[must_use]
 pub fn redact_endpoint_url(endpoint: &str) -> String {
-    let Ok(mut parsed) = Url::parse(endpoint.trim()) else {
-        return REDACTED_SOURCE_PLACEHOLDER.into();
-    };
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    parsed.to_string()
+    parse_redacted_url(endpoint).map_or_else(
+        || REDACTED_SOURCE_PLACEHOLDER.into(),
+        |parsed| parsed.to_string(),
+    )
+}
+
+/// Redact a proxy URL for UI display (strip embedded credentials; fail closed on invalid input).
+#[must_use]
+pub fn redact_proxy_url(proxy: &str) -> String {
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains("://") {
+        return parse_redacted_url(trimmed)
+            .filter(Url::has_host)
+            .map_or_else(
+                || REDACTED_SOURCE_PLACEHOLDER.into(),
+                |parsed| parsed.to_string(),
+            );
+    }
+    // aria2 accepts bare `host:port` (or `user:pass@host:port`) without a scheme.
+    // Try with an `http://` prefix first so `user:pass@host:port` is not
+    // misparsed as an opaque `user:` scheme by `Url::parse`.
+    if let Some(parsed) = parse_redacted_url(&format!("http://{trimmed}"))
+        && let Some(host) = parsed.host_str()
+    {
+        return match parsed.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+    }
+    REDACTED_SOURCE_PLACEHOLDER.into()
 }
 
 #[cfg(test)]
@@ -317,6 +344,23 @@ mod tests {
         assert_eq!(
             redact_source_uri(hybrid),
             "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+        );
+    }
+
+    #[test]
+    fn redact_proxy_url_strips_userinfo_and_fails_closed() {
+        assert_eq!(redact_proxy_url(""), "");
+        assert_eq!(
+            redact_proxy_url("http://user:secret@proxy.example:8080"),
+            "http://proxy.example:8080/"
+        );
+        assert_eq!(
+            redact_proxy_url("user:secret@127.0.0.1:7890"),
+            "127.0.0.1:7890"
+        );
+        assert_eq!(
+            redact_proxy_url("not a valid proxy @ secret"),
+            REDACTED_SOURCE_PLACEHOLDER
         );
     }
 }

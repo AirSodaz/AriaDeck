@@ -15,6 +15,7 @@ pub(crate) const USER_AGENT: &str = concat!("AriaDeck/", env!("CARGO_PKG_VERSION
 const MAX_REDIRECT_HOPS: usize = 5;
 
 static SHARED_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static SHARED_DIRECT_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 fn is_https_to_http_downgrade(previous_schemes: &[&str], next_scheme: &str) -> bool {
     previous_schemes.contains(&"https") && next_scheme == "http"
@@ -40,6 +41,20 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 fn shared_http_client(label: &str) -> Result<&'static reqwest::Client, String> {
     let client = SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(redirect_policy())
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())
+    });
+    client
+        .as_ref()
+        .map_err(|error| format!("Could not initialize {label} download: {error}"))
+}
+
+fn shared_direct_http_client(label: &str) -> Result<&'static reqwest::Client, String> {
+    let client = SHARED_DIRECT_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
             .redirect(redirect_policy())
             .user_agent(USER_AGENT)
             .build()
@@ -260,7 +275,7 @@ pub(crate) struct UrlProbeResult {
 
 fn build_probe_client(proxy: Option<&DownloadProxyConfig>) -> Result<reqwest::Client, String> {
     let Some(proxy) = proxy.filter(|cfg| cfg.mode != DownloadProxyMode::Disabled) else {
-        return shared_http_client("probe").cloned();
+        return shared_direct_http_client("probe").cloned();
     };
     let mut builder = reqwest::Client::builder()
         .redirect(redirect_policy())
@@ -304,7 +319,7 @@ fn build_probe_client(proxy: Option<&DownloadProxyConfig>) -> Result<reqwest::Cl
         }
     }
     if !configured {
-        return shared_http_client("probe").cloned();
+        return shared_direct_http_client("probe").cloned();
     }
     builder
         .build()
@@ -639,5 +654,39 @@ mod tests {
         assert_eq!(res.total_bytes, Some(4096));
         assert_eq!(res.etag.as_deref(), Some("\"v1\""));
         assert!(res.accept_ranges);
+    }
+
+    #[tokio::test]
+    async fn probe_download_url_ignores_proxy_fields_when_mode_is_disabled() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 200 OK\r\nETag: \"direct\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let disabled_proxy = DownloadProxyConfig {
+            mode: DownloadProxyMode::Disabled,
+            all_proxy: Some("http://127.0.0.1:1".into()),
+            ..DownloadProxyConfig::default()
+        };
+        let res = probe_download_url(
+            &format!("http://{addr}/direct.bin"),
+            &[],
+            Some(&disabled_proxy),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("disabled proxy mode must bypass configured proxy and connect directly");
+        assert_eq!(res.status_code, 200);
+        assert_eq!(res.file_name.as_deref(), Some("direct.bin"));
+        assert_eq!(res.etag.as_deref(), Some("\"direct\""));
     }
 }

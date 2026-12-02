@@ -560,7 +560,7 @@ impl AppShell {
 
         div()
             .id("speed-history-chart")
-            .track_focus(&self.speed_popover_focus)
+            .track_focus(&self.popover_focus.speed)
             .role(Role::Group)
             .aria_label(self.t_args(
                 "speed-chart-aria",
@@ -825,7 +825,7 @@ impl AppShell {
             Popover::new("activity-panel")
                 .anchor(Anchor::BottomRight)
                 .appearance(false)
-                .track_focus(&self.activity_popover_focus)
+                .track_focus(&self.popover_focus.activity)
                 .open(activity_open)
                 .on_open_change(move |next_open, window, cx| {
                     let _ = shell_change.update(cx, |this, cx| {
@@ -906,7 +906,7 @@ impl AppShell {
             Popover::new("speed-popover")
                 .anchor(Anchor::BottomRight)
                 .appearance(false)
-                .track_focus(&self.speed_popover_focus)
+                .track_focus(&self.popover_focus.speed)
                 .open(speed_open)
                 .on_open_change(move |next_open, window, cx| {
                     let _ = shell_change.update(cx, |this, cx| {
@@ -959,7 +959,7 @@ impl AppShell {
         let entries = self.activity_log.clone();
         div()
             .id("activity-panel-body")
-            .track_focus(&self.activity_popover_focus)
+            .track_focus(&self.popover_focus.activity)
             .w(px(ACTIVITY_PANEL_WIDTH))
             .max_h(px(420.0))
             .flex()

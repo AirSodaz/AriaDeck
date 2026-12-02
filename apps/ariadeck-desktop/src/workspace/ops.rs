@@ -1665,7 +1665,7 @@ pub(crate) async fn execute_add_download_with_mirrors(
             .flatten();
         let outcome = if duplicate_in_submission {
             CommandOutcomeView::Failure(OperationErrorView {
-                code: ApplicationErrorCode::Validation.as_str().into(),
+                code: "validation.duplicate_in_submission".into(),
                 summary: "Duplicate source in this submission; the first occurrence was used."
                     .into(),
                 retryable: false,
@@ -1829,10 +1829,41 @@ fn collect_probe_headers(referer: &str, user_agent: &str, headers: &str) -> Vec<
     pairs
 }
 
+pub(crate) async fn resolve_probe_proxy_config(
+    settings: ariadeck_settings::AppSettings,
+) -> Result<Option<DownloadProxyConfig>, String> {
+    match settings.download_proxy.mode {
+        ariadeck_settings::DownloadProxyMode::Disabled => Ok(None),
+        ariadeck_settings::DownloadProxyMode::Manual => {
+            super::settings_bridge::map_download_proxy_config(&settings, None).map(Some)
+        }
+        ariadeck_settings::DownloadProxyMode::System => tokio::task::spawn_blocking(move || {
+            super::settings_bridge::map_download_proxy_config(&settings, None)
+        })
+        .await
+        .map_err(|error| format!("System proxy lookup worker failed: {error}"))?
+        .map(Some),
+    }
+}
+
 pub(crate) async fn execute_probe_download_url(
     request: ProbeDownloadUrlRequestView,
-    proxy: Option<DownloadProxyConfig>,
+    settings: ariadeck_settings::AppSettings,
 ) -> ProbeDownloadUrlResultView {
+    let proxy = match resolve_probe_proxy_config(settings).await {
+        Ok(proxy) => proxy,
+        Err(summary) => {
+            return ProbeDownloadUrlResultView {
+                request_id: request.request_id,
+                url: request.url,
+                outcome: Err(OperationErrorView {
+                    code: "network.probe_failed".into(),
+                    summary,
+                    retryable: true,
+                }),
+            };
+        }
+    };
     let headers = collect_probe_headers(&request.referer, &request.user_agent, &request.headers);
     let outcome = match super::http::probe_download_url(
         &request.url,
@@ -1924,7 +1955,7 @@ fn check_relink_probe_mismatch(
 
 pub(crate) async fn execute_relink_edit_task(
     sync: Option<SyncHandle>,
-    proxy: Option<DownloadProxyConfig>,
+    settings: ariadeck_settings::AppSettings,
     request: RelinkEditTaskRequestView,
 ) -> RelinkEditTaskResultView {
     let mapped = map_engine_session(&request.session)
@@ -1937,19 +1968,24 @@ pub(crate) async fn execute_relink_edit_task(
                 && let Ok(parsed) = Url::parse(next_url)
                 && matches!(parsed.scheme(), "http" | "https")
             {
-                let probe_headers = collect_probe_headers(
-                    request.referer.as_deref().unwrap_or(""),
-                    request.user_agent.as_deref().unwrap_or(""),
-                    request.headers.as_deref().unwrap_or(""),
-                );
-                match super::http::probe_download_url(
-                    next_url,
-                    &probe_headers,
-                    proxy.as_ref(),
-                    std::time::Duration::from_secs(8),
-                )
-                .await
-                {
+                let probe_result = match resolve_probe_proxy_config(settings).await {
+                    Ok(proxy) => {
+                        let probe_headers = collect_probe_headers(
+                            request.referer.as_deref().unwrap_or(""),
+                            request.user_agent.as_deref().unwrap_or(""),
+                            request.headers.as_deref().unwrap_or(""),
+                        );
+                        super::http::probe_download_url(
+                            next_url,
+                            &probe_headers,
+                            proxy.as_ref(),
+                            std::time::Duration::from_secs(8),
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match probe_result {
                     Ok(probed) => {
                         if let Some(warning_message) =
                             check_relink_probe_mismatch(&request, &probed)

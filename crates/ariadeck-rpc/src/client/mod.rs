@@ -811,7 +811,7 @@ fn build_editable_state(uris: Vec<String>, options: &Map<String, Value>) -> Task
             _ => {}
         }
     }
-    let proxy = str_opt("all-proxy").map(|raw| strip_proxy_credentials(&raw));
+    let proxy = str_opt("all-proxy").map(|raw| ariadeck_domain::redact_proxy_url(&raw));
     TaskEditableState {
         uris,
         referer: str_opt("referer"),
@@ -824,13 +824,4 @@ fn build_editable_state(uris: Vec<String>, options: &Map<String, Value>) -> Task
         out: str_opt("out"),
         dir: str_opt("dir"),
     }
-}
-
-fn strip_proxy_credentials(raw: &str) -> String {
-    if let Ok(mut parsed) = url::Url::parse(raw) {
-        let _ = parsed.set_username("");
-        let _ = parsed.set_password(None);
-        return parsed.to_string();
-    }
-    raw.to_owned()
 }

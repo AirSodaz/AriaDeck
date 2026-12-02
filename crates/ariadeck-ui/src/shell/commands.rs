@@ -1146,11 +1146,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let previous = window.focused(cx).map(|focus| focus.downgrade());
-        match popover {
-            StatusBarPopover::Speed => self.speed_popover_previous_focus = previous,
-            StatusBarPopover::Power => self.power_popover_previous_focus = previous,
-            StatusBarPopover::Activity => self.activity_popover_previous_focus = previous,
-        }
+        *self.popover_focus.previous_mut(popover) = previous;
         self.context_menu_target = None;
         self.active_status_popover = Some(popover);
         cx.notify();
@@ -1162,12 +1158,12 @@ impl AppShell {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let slot = match popover {
-            StatusBarPopover::Speed => &mut self.speed_popover_previous_focus,
-            StatusBarPopover::Power => &mut self.power_popover_previous_focus,
-            StatusBarPopover::Activity => &mut self.activity_popover_previous_focus,
-        };
-        if let Some(focus) = slot.take().and_then(|focus| focus.upgrade()) {
+        if let Some(focus) = self
+            .popover_focus
+            .previous_mut(popover)
+            .take()
+            .and_then(|focus| focus.upgrade())
+        {
             window.focus(&focus, cx);
         } else {
             window.focus(&self.focus_handle, cx);

@@ -496,14 +496,20 @@ impl<'a> ConnectedRunner<'a> {
         None
     }
 
-    fn handle_task_details(
+    fn spawn_task_query<T, G, F, Fut>(
         &self,
         expected_session: ariadeck_domain::EngineSession,
         task: ariadeck_domain::TaskIdentity,
-        sender: tokio::sync::oneshot::Sender<
-            Result<ariadeck_domain::TaskDetails, crate::ApplicationError>,
-        >,
-    ) {
+        gateway: Option<G>,
+        unsupported_message: &'static str,
+        sender: tokio::sync::oneshot::Sender<Result<T, crate::ApplicationError>>,
+        query: F,
+    ) where
+        T: Send + 'static,
+        G: Clone + Send + Sync + 'static,
+        F: FnOnce(G, ariadeck_domain::Gid) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, crate::GatewayError>> + Send,
+    {
         if expected_session != self.ctx.store.session() {
             let _ = sender.send(Err(stale_session_error()));
             return;
@@ -512,10 +518,8 @@ impl<'a> ConnectedRunner<'a> {
             let _ = sender.send(Err(wrong_profile_error()));
             return;
         }
-        let Some(gateway) = self.ctx.details_gateway.cloned() else {
-            let _ = sender.send(Err(unsupported_error(
-                "The connected engine does not expose task details.",
-            )));
+        let Some(gateway) = gateway else {
+            let _ = sender.send(Err(unsupported_error(unsupported_message)));
             return;
         };
         let mut cancel_rx = self.ctx.cancellation.clone();
@@ -525,10 +529,28 @@ impl<'a> ConnectedRunner<'a> {
                 biased;
                 () = wait_for_cancellation(&mut cancel_rx) => return,
                 () = wait_for_cancellation(&mut session_cancel_rx) => return,
-                result = gateway.task_details(task.gid) => result.map_err(Into::into),
+                result = query(gateway, task.gid) => result.map_err(Into::into),
             };
             let _ = sender.send(result);
         });
+    }
+
+    fn handle_task_details(
+        &self,
+        expected_session: ariadeck_domain::EngineSession,
+        task: ariadeck_domain::TaskIdentity,
+        sender: tokio::sync::oneshot::Sender<
+            Result<ariadeck_domain::TaskDetails, crate::ApplicationError>,
+        >,
+    ) {
+        self.spawn_task_query(
+            expected_session,
+            task,
+            self.ctx.details_gateway.cloned(),
+            "The connected engine does not expose task details.",
+            sender,
+            |gateway, gid| async move { gateway.task_details(gid).await },
+        );
     }
 
     fn handle_connection_details(
@@ -541,32 +563,16 @@ impl<'a> ConnectedRunner<'a> {
             Result<ariadeck_domain::TaskConnectionDetails, crate::ApplicationError>,
         >,
     ) {
-        if expected_session != self.ctx.store.session() {
-            let _ = sender.send(Err(stale_session_error()));
-            return;
-        }
-        if task.profile_id != self.ctx.config.profile_id {
-            let _ = sender.send(Err(wrong_profile_error()));
-            return;
-        }
-        let Some(gateway) = self.ctx.connection_gateway.cloned() else {
-            let _ = sender.send(Err(unsupported_error(
-                "The connected engine does not expose connection details.",
-            )));
-            return;
-        };
-        let mut cancel_rx = self.ctx.cancellation.clone();
-        let mut session_cancel_rx = self.session_cancel_rx.clone();
-        tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                () = wait_for_cancellation(&mut cancel_rx) => return,
-                () = wait_for_cancellation(&mut session_cancel_rx) => return,
-                result = gateway.connection_details(task.gid, active, is_bittorrent)
-                    => result.map_err(Into::into),
-            };
-            let _ = sender.send(result);
-        });
+        self.spawn_task_query(
+            expected_session,
+            task,
+            self.ctx.connection_gateway.cloned(),
+            "The connected engine does not expose connection details.",
+            sender,
+            move |gateway, gid| async move {
+                gateway.connection_details(gid, active, is_bittorrent).await
+            },
+        );
     }
 
     fn handle_editable_state(
@@ -577,31 +583,14 @@ impl<'a> ConnectedRunner<'a> {
             Result<ariadeck_domain::TaskEditableState, crate::ApplicationError>,
         >,
     ) {
-        if expected_session != self.ctx.store.session() {
-            let _ = sender.send(Err(stale_session_error()));
-            return;
-        }
-        if task.profile_id != self.ctx.config.profile_id {
-            let _ = sender.send(Err(wrong_profile_error()));
-            return;
-        }
-        let Some(gateway) = self.ctx.connection_gateway.cloned() else {
-            let _ = sender.send(Err(unsupported_error(
-                "The connected engine does not expose editable task state.",
-            )));
-            return;
-        };
-        let mut cancel_rx = self.ctx.cancellation.clone();
-        let mut session_cancel_rx = self.session_cancel_rx.clone();
-        tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                () = wait_for_cancellation(&mut cancel_rx) => return,
-                () = wait_for_cancellation(&mut session_cancel_rx) => return,
-                result = gateway.editable_state(task.gid) => result.map_err(Into::into),
-            };
-            let _ = sender.send(result);
-        });
+        self.spawn_task_query(
+            expected_session,
+            task,
+            self.ctx.connection_gateway.cloned(),
+            "The connected engine does not expose editable task state.",
+            sender,
+            |gateway, gid| async move { gateway.editable_state(gid).await },
+        );
     }
 
     async fn handle_notification_tick(&mut self) -> Option<ConnectedExit> {

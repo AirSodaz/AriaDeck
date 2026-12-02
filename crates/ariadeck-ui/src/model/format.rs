@@ -1,5 +1,5 @@
-/// Full message catalogs remain deferred; this only localizes *number shape*
-/// (decimal separator) while keeping stable IEC unit labels for tests and UI.
+/// Locale-aware numeric formatting for sizes, rates, and share ratios while
+/// keeping stable IEC unit labels (`B`, `KiB`, `MiB`, …) for UI and tests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FormatOptions {
     /// Character used between integer and fractional parts.

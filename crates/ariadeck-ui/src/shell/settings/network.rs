@@ -506,33 +506,33 @@ impl SettingsPanelView {
                 ariadeck_domain::HeaderPresetValidationError::EmptyId
                 | ariadeck_domain::HeaderPresetValidationError::EmptyName
                 | ariadeck_domain::HeaderPresetValidationError::DuplicateId(_) => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_name",
                     "error-settings-header-preset-name",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::EmptyDomains => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_domains",
                     "error-settings-header-preset-domains",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::InvalidDomainPattern(_) => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_domain_invalid",
                     "error-settings-header-preset-domain-invalid",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::InvalidControlCharacters(_) => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_control",
                     "error-settings-header-preset-control",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::TooManyPresets
                 | ariadeck_domain::HeaderPresetValidationError::TooManyDomains
                 | ariadeck_domain::HeaderPresetValidationError::TooManyHeaders => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_limit",
                     "error-settings-header-preset-limit",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::InvalidHeaderLine => (
-                    "settings.invalid_header_preset",
+                    "settings.header_preset_format",
                     "error-settings-header-preset-format",
                 ),
                 ariadeck_domain::HeaderPresetValidationError::ForbiddenSensitiveHeader => (
-                    "settings.forbidden_preset_header",
+                    "settings.header_preset_sensitive",
                     "error-settings-header-preset-sensitive",
                 ),
             };
@@ -548,7 +548,7 @@ impl SettingsPanelView {
         for rule in &mirror_rules.rules {
             if rule.pattern.trim().is_empty() || rule.replacement.trim().is_empty() {
                 self.settings_page.error = Some(OperationErrorView {
-                    code: "settings.invalid_mirror_rule".into(),
+                    code: "settings.mirror_rule_empty".into(),
                     summary: self.t("error-settings-mirror-rule-empty"),
                     retryable: false,
                 });
@@ -558,28 +558,33 @@ impl SettingsPanelView {
         }
         let domain_mirrors = to_domain_mirror_rules(&mirror_rules);
         if let Err(err) = ariadeck_domain::validate_mirror_rules(&domain_mirrors) {
-            let key = match err {
+            let (code, key) = match err {
                 ariadeck_domain::MirrorRuleValidationError::EmptyId
                 | ariadeck_domain::MirrorRuleValidationError::EmptyName
-                | ariadeck_domain::MirrorRuleValidationError::DuplicateId(_) => {
-                    "error-settings-mirror-rule-name"
-                }
-                ariadeck_domain::MirrorRuleValidationError::TooManyRules => {
-                    "error-settings-mirror-rule-limit"
-                }
-                ariadeck_domain::MirrorRuleValidationError::EmptyPattern => {
-                    "error-settings-mirror-rule-empty"
-                }
-                ariadeck_domain::MirrorRuleValidationError::InvalidPattern(_) => {
-                    "error-settings-mirror-rule-pattern"
-                }
+                | ariadeck_domain::MirrorRuleValidationError::DuplicateId(_) => (
+                    "settings.mirror_rule_name",
+                    "error-settings-mirror-rule-name",
+                ),
+                ariadeck_domain::MirrorRuleValidationError::TooManyRules => (
+                    "settings.mirror_rule_limit",
+                    "error-settings-mirror-rule-limit",
+                ),
+                ariadeck_domain::MirrorRuleValidationError::EmptyPattern => (
+                    "settings.mirror_rule_empty",
+                    "error-settings-mirror-rule-empty",
+                ),
+                ariadeck_domain::MirrorRuleValidationError::InvalidPattern(_) => (
+                    "settings.mirror_rule_pattern",
+                    "error-settings-mirror-rule-pattern",
+                ),
                 ariadeck_domain::MirrorRuleValidationError::InvalidReplacement
-                | ariadeck_domain::MirrorRuleValidationError::ReplacementContainsCredentials => {
-                    "error-settings-mirror-rule-replacement"
-                }
+                | ariadeck_domain::MirrorRuleValidationError::ReplacementContainsCredentials => (
+                    "settings.mirror_rule_replacement",
+                    "error-settings-mirror-rule-replacement",
+                ),
             };
             self.settings_page.error = Some(OperationErrorView {
-                code: "settings.invalid_mirror_rule".into(),
+                code: code.into(),
                 summary: self.t(key),
                 retryable: false,
             });

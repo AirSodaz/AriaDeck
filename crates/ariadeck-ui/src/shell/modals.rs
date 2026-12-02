@@ -36,6 +36,25 @@ pub(crate) enum ModalKind {
     CoreSetupOnboarding,
 }
 
+struct DialogSpec {
+    kind: ModalKind,
+    title: String,
+    fixed_width: Option<f32>,
+    centered: bool,
+    overlay_closable: bool,
+    initial_focus_fn: Option<fn(&AppShell, &App) -> Option<FocusHandle>>,
+    on_ok_fn: Option<fn(&mut AppShell, &mut Context<AppShell>)>,
+}
+
+struct AlertSpec {
+    kind: ModalKind,
+    title: String,
+    icon: IconName,
+    icon_color: Hsla,
+    width: f32,
+    on_ok_fn: fn(&mut AppShell, &mut Window, &mut Context<AppShell>) -> bool,
+}
+
 /// Single mutually exclusive modal slot owned by [`AppShell`].
 ///
 /// Dialog-specific `InputState` / child-view entities and their subscriptions
@@ -341,25 +360,9 @@ impl AppShell {
     ) {
         match &self.active_modal {
             Some(ActiveModal::AddDownload { view, .. }) => {
-                let theme = self.theme;
-                let translator = self.translator.clone();
-                let categories = self.settings.categories.clone();
-                let download_directory = self.settings.download_directory.clone();
-                let header_presets = self.settings.header_presets.clone();
-                let mirror_rules = self.settings.mirror_rules.clone();
-                let auto_probe_on_add = self.settings.auto_probe_on_add;
+                let dialog_context = self.add_dialog_context();
                 view.update(cx, |dialog, cx| {
-                    dialog.sync_context(
-                        theme,
-                        translator,
-                        categories,
-                        download_directory,
-                        header_presets,
-                        mirror_rules,
-                        auto_probe_on_add,
-                        window,
-                        cx,
-                    );
+                    dialog.sync_context(dialog_context, window, cx);
                 });
             }
             Some(ActiveModal::CoreSetupOnboarding { panel, .. }) => {
@@ -439,470 +442,286 @@ impl AppShell {
     }
 
     fn open_kit_modal(&mut self, kind: ModalKind, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            ModalKind::AddDownload => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-add-download"),
+                    fixed_width: None,
+                    centered: false,
+                    overlay_closable: true,
+                    initial_focus_fn: Some(|this, cx| {
+                        this.add_dialog_view().and_then(|view| {
+                            let dialog = view.read(cx);
+                            (dialog.input_mode == AddDownloadInputModeView::Links)
+                                .then(|| dialog.add_input.focus_handle(cx))
+                        })
+                    }),
+                    on_ok_fn: None,
+                },
+                window,
+                cx,
+            ),
+            ModalKind::TaskOutputName => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-output-name-title"),
+                    fixed_width: Some(520.0),
+                    centered: true,
+                    overlay_closable: false,
+                    initial_focus_fn: Some(|this, cx| match &this.active_modal {
+                        Some(ActiveModal::OutputName { input, .. }) => Some(input.focus_handle(cx)),
+                        _ => None,
+                    }),
+                    on_ok_fn: Some(|this, cx| this.submit_task_output_name(cx)),
+                },
+                window,
+                cx,
+            ),
+            ModalKind::TaskSpeedLimit => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-speed-limit-title"),
+                    fixed_width: Some(520.0),
+                    centered: true,
+                    overlay_closable: false,
+                    initial_focus_fn: Some(|this, cx| match &this.active_modal {
+                        Some(ActiveModal::TaskSpeedLimit { download_input, .. }) => {
+                            Some(download_input.focus_handle(cx))
+                        }
+                        _ => None,
+                    }),
+                    on_ok_fn: Some(|this, cx| this.submit_task_speed_limit(cx)),
+                },
+                window,
+                cx,
+            ),
+            ModalKind::TaskOptions => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-task-options-title"),
+                    fixed_width: Some(520.0),
+                    centered: true,
+                    overlay_closable: false,
+                    initial_focus_fn: Some(|this, cx| match &this.active_modal {
+                        Some(ActiveModal::TaskOptions {
+                            dialog,
+                            seed_ratio_input,
+                            ..
+                        }) if dialog.supports_seed_rules => Some(seed_ratio_input.focus_handle(cx)),
+                        _ => None,
+                    }),
+                    on_ok_fn: Some(|this, cx| this.submit_task_options(cx)),
+                },
+                window,
+                cx,
+            ),
+            ModalKind::EditTask => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-edit-task-title"),
+                    fixed_width: Some(580.0),
+                    centered: true,
+                    overlay_closable: false,
+                    initial_focus_fn: Some(|this, cx| match &this.active_modal {
+                        Some(ActiveModal::EditTask {
+                            dialog,
+                            url_input,
+                            referer_input,
+                            ..
+                        }) => Some(if dialog.can_relink_url {
+                            url_input.focus_handle(cx)
+                        } else {
+                            referer_input.focus_handle(cx)
+                        }),
+                        _ => None,
+                    }),
+                    on_ok_fn: Some(|this, cx| this.submit_edit_task(cx)),
+                },
+                window,
+                cx,
+            ),
+            ModalKind::RemoveConfirmation => self.open_standard_alert(
+                AlertSpec {
+                    kind,
+                    title: self.t("dialog-remove-title"),
+                    icon: IconName::TriangleAlert,
+                    icon_color: self.theme.colors.danger,
+                    width: 460.0,
+                    on_ok_fn: |this, _, cx| {
+                        this.active_kit_modal = None;
+                        this.submit_remove_confirmation(cx);
+                        true
+                    },
+                },
+                window,
+                cx,
+            ),
+            ModalKind::PowerCountdown => self.open_standard_alert(
+                AlertSpec {
+                    kind,
+                    title: self.t("dialog-power-countdown-title"),
+                    icon: IconName::TriangleAlert,
+                    icon_color: self.theme.colors.warning,
+                    width: 440.0,
+                    on_ok_fn: |this, _, cx| {
+                        this.active_kit_modal = None;
+                        this.execute_power_action_now(cx);
+                        true
+                    },
+                },
+                window,
+                cx,
+            ),
+            ModalKind::BatchFailureDetails => self.open_standard_alert(
+                AlertSpec {
+                    kind,
+                    title: self.t("dialog-batch-title"),
+                    icon: IconName::CircleAlert,
+                    icon_color: self.theme.colors.danger,
+                    width: 560.0,
+                    on_ok_fn: |this, window, cx| {
+                        this.try_cancel_kit_modal(ModalKind::BatchFailureDetails, window, cx)
+                    },
+                },
+                window,
+                cx,
+            ),
+            ModalKind::CoreSetupOnboarding => self.open_standard_dialog(
+                DialogSpec {
+                    kind,
+                    title: self.t("dialog-core-setup-title"),
+                    fixed_width: Some(560.0),
+                    centered: true,
+                    overlay_closable: false,
+                    initial_focus_fn: None,
+                    on_ok_fn: None,
+                },
+                window,
+                cx,
+            ),
+        }
+    }
+
+    fn open_standard_dialog(
+        &mut self,
+        spec: DialogSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DialogSpec {
+            kind,
+            title,
+            fixed_width,
+            centered,
+            overlay_closable,
+            initial_focus_fn,
+            on_ok_fn,
+        } = spec;
         let shell = cx.entity();
         let body = cx.new(|cx| ShellModalBody::new(shell.clone(), kind, cx));
         let footer = cx.new(|cx| ShellModalFooter::new(shell.clone(), kind, cx));
+        let initial_focus = Cell::new(true);
+        let shell_focus = shell.downgrade();
+        let shell_width = shell.downgrade();
+        let shell_ok = shell.downgrade();
+        let shell_cancel = shell.downgrade();
+        let shell_close = shell.downgrade();
 
-        match kind {
-            ModalKind::AddDownload => {
-                let title = self.t("dialog-add-download");
-                let initial_focus = Cell::new(true);
-                let shell_focus = shell.downgrade();
-                let shell_width = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    let width = shell_width
-                        .read_with(cx, |this, cx| this.add_dialog_width(cx))
-                        .unwrap_or(560.0);
-                    if initial_focus.replace(false)
-                        && let Some(focus) = shell_focus
-                            .read_with(cx, |this, cx| {
-                                this.add_dialog_view().and_then(|view| {
-                                    let dialog = view.read(cx);
-                                    (dialog.input_mode == AddDownloadInputModeView::Links)
-                                        .then(|| dialog.add_input.focus_handle(cx))
-                                })
-                            })
-                            .ok()
-                            .flatten()
-                    {
-                        focus.focus(window, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let width = fixed_width.unwrap_or_else(|| {
+                shell_width
+                    .read_with(cx, |this, cx| this.add_dialog_width(cx))
+                    .unwrap_or(560.0)
+            });
+            if initial_focus.replace(false)
+                && let Some(resolve_focus) = initial_focus_fn
+                && let Some(focus) = shell_focus.read_with(cx, resolve_focus).ok().flatten()
+            {
+                focus.focus(window, cx);
+            }
+            let shell_ok = shell_ok.clone();
+            let shell_cancel = shell_cancel.clone();
+            let shell_close = shell_close.clone();
+            dialog
+                .title(title.clone())
+                .width(px(width))
+                .when(centered, |d| d.centered())
+                .entrance(DialogEntrance::FadeSlide)
+                .overlay_closable(overlay_closable)
+                .close_button(true)
+                .keyboard(true)
+                .child(body.clone())
+                .footer(footer.clone())
+                .on_ok(move |_, _, cx| {
+                    if let Some(on_ok) = on_ok_fn {
+                        let _ = shell_ok.update(cx, on_ok);
                     }
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(width))
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(true)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(|_, _, _| false)
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::AddDownload, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::AddDownload, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::TaskOutputName => {
-                let title = self.t("dialog-output-name-title");
-                let initial_focus = Cell::new(true);
-                let shell_focus = shell.downgrade();
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    if initial_focus.replace(false)
-                        && let Some(focus) = shell_focus
-                            .read_with(cx, |this, cx| match &this.active_modal {
-                                Some(ActiveModal::OutputName { input, .. }) => {
-                                    Some(input.focus_handle(cx))
-                                }
-                                _ => None,
-                            })
-                            .ok()
-                            .flatten()
-                    {
-                        focus.focus(window, cx);
-                    }
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(520.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(false)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.submit_task_output_name(cx);
-                            });
-                            false
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::TaskOutputName, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::TaskOutputName, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::TaskSpeedLimit => {
-                let title = self.t("dialog-speed-limit-title");
-                let initial_focus = Cell::new(true);
-                let shell_focus = shell.downgrade();
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    if initial_focus.replace(false)
-                        && let Some(focus) = shell_focus
-                            .read_with(cx, |this, cx| match &this.active_modal {
-                                Some(ActiveModal::TaskSpeedLimit { download_input, .. }) => {
-                                    Some(download_input.focus_handle(cx))
-                                }
-                                _ => None,
-                            })
-                            .ok()
-                            .flatten()
-                    {
-                        focus.focus(window, cx);
-                    }
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(520.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(false)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.submit_task_speed_limit(cx);
-                            });
-                            false
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::TaskSpeedLimit, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::TaskSpeedLimit, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::TaskOptions => {
-                let title = self.t("dialog-task-options-title");
-                let initial_focus = Cell::new(true);
-                let shell_focus = shell.downgrade();
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    if initial_focus.replace(false)
-                        && let Some(focus) = shell_focus
-                            .read_with(cx, |this, cx| match &this.active_modal {
-                                Some(ActiveModal::TaskOptions {
-                                    dialog,
-                                    seed_ratio_input,
-                                    ..
-                                }) if dialog.supports_seed_rules => {
-                                    Some(seed_ratio_input.focus_handle(cx))
-                                }
-                                _ => None,
-                            })
-                            .ok()
-                            .flatten()
-                    {
-                        focus.focus(window, cx);
-                    }
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(520.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(false)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.submit_task_options(cx);
-                            });
-                            false
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::TaskOptions, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::TaskOptions, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::EditTask => {
-                let title = self.t("dialog-edit-task-title");
-                let initial_focus = Cell::new(true);
-                let shell_focus = shell.downgrade();
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    if initial_focus.replace(false)
-                        && let Some(focus) = shell_focus
-                            .read_with(cx, |this, cx| match &this.active_modal {
-                                Some(ActiveModal::EditTask {
-                                    dialog,
-                                    url_input,
-                                    referer_input,
-                                    ..
-                                }) => Some(if dialog.can_relink_url {
-                                    url_input.focus_handle(cx)
-                                } else {
-                                    referer_input.focus_handle(cx)
-                                }),
-                                _ => None,
-                            })
-                            .ok()
-                            .flatten()
-                    {
-                        focus.focus(window, cx);
-                    }
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(580.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(false)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.submit_edit_task(cx);
-                            });
-                            false
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::EditTask, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::EditTask, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::RemoveConfirmation => {
-                let title = self.t("dialog-remove-title");
-                let danger = self.theme.colors.danger;
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    alert
-                        .title(title.clone())
-                        .icon(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(IconSize::Medium)
-                                .color(danger),
-                        )
-                        .width(px(460.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.active_kit_modal = None;
-                                this.submit_remove_confirmation(cx);
-                            });
-                            true
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(
-                                        ModalKind::RemoveConfirmation,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::RemoveConfirmation, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::PowerCountdown => {
-                let title = self.t("dialog-power-countdown-title");
-                let warning = self.theme.colors.warning;
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    alert
-                        .title(title.clone())
-                        .icon(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(IconSize::Medium)
-                                .color(warning),
-                        )
-                        .width(px(440.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, _, cx| {
-                            let _ = shell_ok.update(cx, |this, cx| {
-                                this.active_kit_modal = None;
-                                this.execute_power_action_now(cx);
-                            });
-                            true
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(ModalKind::PowerCountdown, window, cx)
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::PowerCountdown, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::BatchFailureDetails => {
-                let title = self.t("dialog-batch-title");
-                let danger = self.theme.colors.danger;
-                let shell_ok = shell.downgrade();
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    let shell_ok = shell_ok.clone();
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    alert
-                        .title(title.clone())
-                        .icon(
-                            Icon::new(IconName::CircleAlert)
-                                .size(IconSize::Medium)
-                                .color(danger),
-                        )
-                        .width(px(560.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(move |_, window, cx| {
-                            shell_ok
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(
-                                        ModalKind::BatchFailureDetails,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(
-                                        ModalKind::BatchFailureDetails,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::BatchFailureDetails, cx);
-                            });
-                        })
-                });
-            }
-            ModalKind::CoreSetupOnboarding => {
-                let title = self.t("dialog-core-setup-title");
-                let shell_cancel = shell.downgrade();
-                let shell_close = shell.downgrade();
-                window.open_dialog(cx, move |dialog, _, _| {
-                    let shell_cancel = shell_cancel.clone();
-                    let shell_close = shell_close.clone();
-                    dialog
-                        .title(title.clone())
-                        .width(px(560.0))
-                        .centered()
-                        .entrance(DialogEntrance::FadeSlide)
-                        .overlay_closable(false)
-                        .close_button(true)
-                        .keyboard(true)
-                        .child(body.clone())
-                        .footer(footer.clone())
-                        .on_ok(|_, _, _| false)
-                        .on_cancel(move |_, window, cx| {
-                            shell_cancel
-                                .update(cx, |this, cx| {
-                                    this.try_cancel_kit_modal(
-                                        ModalKind::CoreSetupOnboarding,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = shell_close.update(cx, |this, cx| {
-                                this.on_kit_modal_closed(ModalKind::CoreSetupOnboarding, cx);
-                            });
-                        })
-                });
-            }
-        }
+                    false
+                })
+                .on_cancel(move |_, window, cx| {
+                    shell_cancel
+                        .update(cx, |this, cx| this.try_cancel_kit_modal(kind, window, cx))
+                        .unwrap_or(true)
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = shell_close.update(cx, |this, cx| {
+                        this.on_kit_modal_closed(kind, cx);
+                    });
+                })
+        });
+    }
+
+    fn open_standard_alert(
+        &mut self,
+        spec: AlertSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let AlertSpec {
+            kind,
+            title,
+            icon,
+            icon_color,
+            width,
+            on_ok_fn,
+        } = spec;
+        let shell = cx.entity();
+        let body = cx.new(|cx| ShellModalBody::new(shell.clone(), kind, cx));
+        let footer = cx.new(|cx| ShellModalFooter::new(shell.clone(), kind, cx));
+        let shell_ok = shell.downgrade();
+        let shell_cancel = shell.downgrade();
+        let shell_close = shell.downgrade();
+
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let shell_ok = shell_ok.clone();
+            let shell_cancel = shell_cancel.clone();
+            let shell_close = shell_close.clone();
+            alert
+                .title(title.clone())
+                .icon(Icon::new(icon).size(IconSize::Medium).color(icon_color))
+                .width(px(width))
+                .centered()
+                .entrance(DialogEntrance::FadeSlide)
+                .keyboard(true)
+                .child(body.clone())
+                .footer(footer.clone())
+                .on_ok(move |_, window, cx| {
+                    shell_ok
+                        .update(cx, |this, cx| on_ok_fn(this, window, cx))
+                        .unwrap_or(true)
+                })
+                .on_cancel(move |_, window, cx| {
+                    shell_cancel
+                        .update(cx, |this, cx| this.try_cancel_kit_modal(kind, window, cx))
+                        .unwrap_or(true)
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = shell_close.update(cx, |this, cx| {
+                        this.on_kit_modal_closed(kind, cx);
+                    });
+                })
+        });
     }
 
     fn add_dialog_width(&self, cx: &App) -> f32 {

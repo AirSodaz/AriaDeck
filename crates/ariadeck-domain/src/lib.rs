@@ -46,7 +46,7 @@ pub use mirror_rule::{
 };
 pub use privacy::{
     DiagnosticSnapshot, REDACTED_SOURCE_PLACEHOLDER, magnet_info_hash, redact_endpoint_url,
-    redact_source_uri, redact_tracker_uri, task_option_key_is_sensitive,
+    redact_proxy_url, redact_source_uri, redact_tracker_uri, task_option_key_is_sensitive,
 };
 pub use rpc_endpoint::{
     RpcEndpointValidationError, is_loopback_endpoint, validate_rpc_endpoint,

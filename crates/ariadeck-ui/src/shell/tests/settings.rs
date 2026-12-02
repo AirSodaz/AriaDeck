@@ -39,7 +39,7 @@ fn update_checks_are_single_flight_and_portable_offers_never_download(cx: &mut T
         shell.configure_updates(true, true, cx);
         shell.request_update_check(cx);
         shell.request_update_check(cx);
-        let request_id = shell.pending_update_check.expect("check is pending");
+        let request_id = shell.updates.pending_check.expect("check is pending");
         shell.set_update_check_result(
             request_id,
             Ok(Some(crate::UpdateOfferView {
@@ -53,7 +53,7 @@ fn update_checks_are_single_flight_and_portable_offers_never_download(cx: &mut T
         );
         shell.request_update_download(cx);
         assert!(matches!(
-            shell.update_status,
+            shell.updates.status,
             crate::UpdateStatusView::Available { .. }
         ));
     });
@@ -74,7 +74,7 @@ fn download_progress_and_completion_update_view_state(cx: &mut TestAppContext) {
     view.update(cx, |shell, cx| {
         shell.configure_updates(true, false, cx);
         let check_id = shell.allocate_request_id();
-        shell.pending_update_check = Some(check_id);
+        shell.updates.pending_check = Some(check_id);
         shell.set_update_check_result(
             check_id,
             Ok(Some(crate::UpdateOfferView {
@@ -87,9 +87,9 @@ fn download_progress_and_completion_update_view_state(cx: &mut TestAppContext) {
             cx,
         );
         shell.request_update_download(cx);
-        let request_id = shell.pending_update_download.expect("download is pending");
+        let request_id = shell.updates.pending_download.expect("download is pending");
         assert!(matches!(
-            shell.update_status,
+            shell.updates.status,
             crate::UpdateStatusView::Downloading {
                 downloaded_bytes: 0,
                 total_bytes: None,
@@ -98,7 +98,7 @@ fn download_progress_and_completion_update_view_state(cx: &mut TestAppContext) {
         ));
         shell.set_update_download_progress(request_id, 500, Some(1000), cx);
         assert_eq!(
-            shell.update_status,
+            shell.updates.status,
             crate::UpdateStatusView::Downloading {
                 version: "0.3.0".into(),
                 downloaded_bytes: 500,
@@ -107,7 +107,7 @@ fn download_progress_and_completion_update_view_state(cx: &mut TestAppContext) {
         );
         shell.set_update_download_result(request_id, Ok("0.3.0".into()), cx);
         assert_eq!(
-            shell.update_status,
+            shell.updates.status,
             crate::UpdateStatusView::Downloaded {
                 version: "0.3.0".into()
             }
@@ -2313,7 +2313,7 @@ fn about_updates_renders_actions_in_status_row_and_details_below_full_width(
     // 1. Current: check actions sit inside the status row with no details block below.
     view.update(&mut cx, |shell, cx| {
         shell.request_update_check(cx);
-        let check_id = shell.pending_update_check.expect("check is pending");
+        let check_id = shell.updates.pending_check.expect("check is pending");
         shell.set_update_check_result(check_id, Ok(None), cx);
     });
     cx.run_until_parked();
@@ -2335,7 +2335,7 @@ fn about_updates_renders_actions_in_status_row_and_details_below_full_width(
     // 2. Available: actions remain inside status row; release card spans full width below.
     view.update(&mut cx, |shell, cx| {
         shell.request_update_check(cx);
-        let check_id = shell.pending_update_check.expect("check is pending");
+        let check_id = shell.updates.pending_check.expect("check is pending");
         shell.set_update_check_result(
             check_id,
             Ok(Some(crate::UpdateOfferView {
@@ -2368,7 +2368,7 @@ fn about_updates_renders_actions_in_status_row_and_details_below_full_width(
     // 3. Downloading: progress bar spans full width below status row.
     view.update(&mut cx, |shell, cx| {
         shell.request_update_download(cx);
-        let download_id = shell.pending_update_download.expect("download is pending");
+        let download_id = shell.updates.pending_download.expect("download is pending");
         shell.set_update_download_progress(download_id, 500, Some(1000), cx);
     });
     cx.run_until_parked();
@@ -2385,7 +2385,7 @@ fn about_updates_renders_actions_in_status_row_and_details_below_full_width(
 
     // 4. Failed: error alert spans full width below status row.
     view.update(&mut cx, |shell, cx| {
-        let download_id = shell.pending_update_download.expect("download is pending");
+        let download_id = shell.updates.pending_download.expect("download is pending");
         shell.set_update_download_result(download_id, Err("network timeout".into()), cx);
     });
     cx.run_until_parked();

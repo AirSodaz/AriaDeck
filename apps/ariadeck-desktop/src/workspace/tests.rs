@@ -1544,7 +1544,7 @@ async fn add_execution_groups_separate_tasks_and_mirrors_explicitly() {
     assert!(matches!(
         &separate.items[1].outcome,
         CommandOutcomeView::Failure(error)
-            if error.code == ApplicationErrorCode::Validation.as_str()
+            if error.code == "validation.duplicate_in_submission"
     ));
 
     let mirrors = execute_add_download(
@@ -2877,4 +2877,25 @@ fn execute_file_checksum_verifies_local_file_and_rejects_path_escape() {
         escape_res.outcome.is_err(),
         "path traversal outside download root must be rejected"
     );
+}
+
+#[tokio::test]
+async fn resolve_probe_proxy_config_handles_disabled_and_manual_modes() {
+    let mut settings = AppSettings::new(PathBuf::from("downloads"));
+    settings.download_proxy.mode = ariadeck_settings::DownloadProxyMode::Disabled;
+    settings.download_proxy.all_proxy = Some("http://127.0.0.1:7890".into());
+    assert_eq!(
+        resolve_probe_proxy_config(settings.clone())
+            .await
+            .expect("disabled proxy resolves"),
+        None
+    );
+
+    settings.download_proxy.mode = ariadeck_settings::DownloadProxyMode::Manual;
+    let manual = resolve_probe_proxy_config(settings)
+        .await
+        .expect("manual proxy resolves")
+        .expect("manual proxy returns config");
+    assert_eq!(manual.mode, ariadeck_application::DownloadProxyMode::Manual);
+    assert_eq!(manual.all_proxy.as_deref(), Some("http://127.0.0.1:7890"));
 }

@@ -204,7 +204,7 @@ fn speed_popover_toggles_and_restores_previous_focus(cx: &mut TestAppContext) {
     });
     view.read_with(cx, |shell, _| {
         assert_eq!(shell.active_status_popover, None);
-        assert!(shell.speed_popover_previous_focus.is_none());
+        assert!(shell.popover_focus.speed_previous.is_none());
     });
 }
 

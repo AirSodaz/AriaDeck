@@ -225,6 +225,36 @@ pub(crate) struct SettingsPersistenceResult {
     pub(crate) result: Result<(), String>,
 }
 
+struct StartupConfiguration {
+    data_dir: PathBuf,
+    settings: AppSettings,
+    settings_store: Option<JsonSettingsStore>,
+    profile_catalog: ProfileCatalog,
+    profile_store: JsonProfileStore,
+    profile_env_store: ProfileEnvironmentStore,
+    core_store: CoreStore,
+    last_saved_geometry: Option<WindowGeometry>,
+    initial_notice: Option<String>,
+}
+
+struct EngineBootstrapRequest {
+    runtime: Arc<Runtime>,
+    data_dir: PathBuf,
+    settings: AppSettings,
+    profile_catalog: ProfileCatalog,
+    proxy_reapply_store: Option<JsonSettingsStore>,
+    credential_store: Arc<dyn ProxyCredentialStore>,
+    child_spawn_hook: Option<ariadeck_engine::ChildSpawnHook>,
+    query_receiver: watch::Receiver<TaskListQuery>,
+    startup_started: Instant,
+}
+
+struct DesktopWorkerHandles {
+    background_tasks: Vec<JoinHandle<()>>,
+    tracker_list_sender: Option<mpsc::UnboundedSender<TrackerListRefreshRequest>>,
+    core_download_sender: Option<mpsc::UnboundedSender<CoreDownloadRequest>>,
+}
+
 impl DesktopRoot {
     #[must_use]
     pub fn tray_session_active() -> bool {
@@ -247,6 +277,127 @@ impl DesktopRoot {
         cx: &mut Context<Self>,
     ) -> Self {
         let startup_started = Instant::now();
+        let startup = Self::load_startup_configuration(startup_started);
+
+        let child_process_job = match platform::ChildProcessJob::try_new() {
+            Ok(job) => Some(Arc::new(job)),
+            Err(error) => {
+                tracing::warn!(%error, "could not initialize Windows child-process job object");
+                None
+            }
+        };
+        let child_spawn_hook: Option<ariadeck_engine::ChildSpawnHook> =
+            child_process_job.as_ref().map(|job| {
+                let job = Arc::clone(job);
+                Arc::new(move |pid| job.assign_pid(pid)) as ariadeck_engine::ChildSpawnHook
+            });
+
+        let initial_query = map_ui_preferences_to_query(&startup.settings.ui);
+        let workspace = Self::build_workspace_shell(&startup, &initial_query, window, cx);
+        let credential_store =
+            Arc::new(SystemProxyCredentialStore::default()) as Arc<dyn ProxyCredentialStore>;
+        let proxy_reapply_store = startup.settings_store.clone();
+        let settings_persistence_available = startup.settings_store.is_some();
+        let window_geometry_store =
+            JsonWindowGeometryStore::new(startup.data_dir.join("window.json"));
+        let (persistence_sender, persistence_task, persistence_events) = spawn_persistence_worker(
+            runtime.clone(),
+            PersistenceWorkerDeps {
+                settings_store: startup.settings_store,
+                profile_store: startup.profile_store,
+                profile_env_store: startup.profile_env_store,
+                window_geometry_store,
+                destination_gateway: None,
+                sync: None,
+                credential_store: credential_store.clone(),
+                initial_active_profile_id: startup.profile_catalog.active().map(|p| p.profile_id),
+            },
+        );
+        let (query_sender, query_receiver) = watch::channel(map_query(&initial_query));
+        let workspace_subscription = cx.subscribe_in(
+            &workspace,
+            window,
+            |this: &mut Self, _workspace, event: &AppShellEvent, window, cx| {
+                this.handle_app_shell_event(event, window, cx);
+            },
+        );
+        // Intercept the native close control so Minimize-to-tray can keep the
+        // process (and managed engine) alive without destroying the window.
+        {
+            let workspace = workspace.clone();
+            window.on_window_should_close(cx, move |_window, cx| {
+                workspace.update(cx, |shell, cx| shell.handle_window_close_request(cx))
+            });
+        }
+
+        spawn_persistence_event_bridge(persistence_events, window, cx);
+        let workers = Self::spawn_desktop_workers(
+            &runtime,
+            proxy_reapply_store.clone(),
+            &persistence_sender,
+            &startup.core_store,
+            window,
+            cx,
+        );
+
+        Self::spawn_engine_bootstrap(
+            EngineBootstrapRequest {
+                runtime: runtime.clone(),
+                data_dir: startup.data_dir.clone(),
+                settings: startup.settings.clone(),
+                profile_catalog: startup.profile_catalog.clone(),
+                proxy_reapply_store,
+                credential_store,
+                child_spawn_hook,
+                query_receiver,
+                startup_started,
+            },
+            window,
+            cx,
+        );
+
+        let platform = PlatformController::new(&startup.settings, startup.last_saved_geometry);
+        let clipboard_watch =
+            ClipboardWatchController::new(startup.settings.platform.watch_clipboard);
+        let launch_queue = LaunchQueue::new(initial_request, instance_requests);
+
+        let root = Self {
+            workspace,
+            sync: None,
+            download_destination_gateway: None,
+            task_file_gateway: None,
+            local_engine: None,
+            _child_process_job: child_process_job,
+            runtime,
+            shutdown_slot,
+            query_sender,
+            persistence_sender: Some(persistence_sender),
+            persistence_task: Some(persistence_task),
+            background_tasks: workers.background_tasks,
+            settings_persistence_available,
+            tracker_list_sender: workers.tracker_list_sender,
+            core_download_sender: workers.core_download_sender,
+            checksum_cancel_sender: None,
+            settings: startup.settings,
+            data_dir: startup.data_dir,
+            profile_catalog: startup.profile_catalog,
+            core_store: startup.core_store,
+            updates: UpdateController::default(),
+            platform,
+            clipboard_watch,
+            launch_queue,
+            _workspace_subscription: workspace_subscription,
+        };
+        tracing::info!(
+            elapsed_ms = startup_started.elapsed().as_millis(),
+            "desktop window state constructed"
+        );
+
+        root.start_window_timers_and_onboarding(window, cx);
+        root
+    }
+
+    fn load_startup_configuration(startup_started: Instant) -> StartupConfiguration {
         let data_dir = ariadeck_ipc::default_data_dir();
         let defaults = AppSettings::new(default_download_dir());
         let settings_store = JsonSettingsStore::new(data_dir.join("settings.json"));
@@ -287,7 +438,7 @@ impl DesktopRoot {
         let managed_executable = core_store.resolve_active_executable().ok().flatten();
         let executable = env::var_os("ARIADECK_ARIA2C_PATH")
             .map(PathBuf::from)
-            .or(managed_executable.clone())
+            .or(managed_executable)
             .or_else(discover_aria2_executable)
             .unwrap_or_else(|| PathBuf::from("aria2c"));
         let default_profile = ExternalEngineProfile::new(
@@ -297,7 +448,7 @@ impl DesktopRoot {
             data_dir.clone(),
             settings.download_directory.clone(),
         );
-        let (mut profile_catalog, mut profile_notice) =
+        let (mut profile_catalog, profile_notice) =
             match profile_store.load_catalog_or_recover(&default_profile) {
                 Ok(loaded) => {
                     let mut notice = loaded.recovery.map(|recovery| {
@@ -369,252 +520,245 @@ impl DesktopRoot {
             }
         }
 
-        let child_process_job = match platform::ChildProcessJob::try_new() {
-            Ok(job) => Some(Arc::new(job)),
-            Err(error) => {
-                tracing::warn!(%error, "could not initialize Windows child-process job object");
-                None
-            }
-        };
-        let child_spawn_hook: Option<ariadeck_engine::ChildSpawnHook> =
-            child_process_job.as_ref().map(|job| {
-                let job = Arc::clone(job);
-                Arc::new(move |pid| job.assign_pid(pid)) as ariadeck_engine::ChildSpawnHook
-            });
+        let window_geometry_store = JsonWindowGeometryStore::new(data_dir.join("window.json"));
+        let last_saved_geometry = window_geometry_store.load();
+        let initial_notice = startup_notice.or(profile_notice).or(profile_env_notice);
 
+        StartupConfiguration {
+            data_dir,
+            settings,
+            settings_store,
+            profile_catalog,
+            profile_store,
+            profile_env_store,
+            core_store,
+            last_saved_geometry,
+            initial_notice,
+        }
+    }
+
+    fn build_workspace_shell(
+        startup: &StartupConfiguration,
+        initial_query: &ariadeck_ui::WorkspaceQuery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AppShell> {
         let initial_snapshot = WorkspaceSnapshot {
             connection: ConnectionView::Connecting,
             ..WorkspaceSnapshot::default()
         };
-        let credential_store =
-            Arc::new(SystemProxyCredentialStore::default()) as Arc<dyn ProxyCredentialStore>;
-        let proxy_reapply_store = settings_store.clone();
-        let settings_persistence_available = settings_store.is_some();
-        let window_geometry_store = JsonWindowGeometryStore::new(data_dir.join("window.json"));
-        let last_saved_geometry = window_geometry_store.load();
-        let (persistence_sender, persistence_task, persistence_events) = spawn_persistence_worker(
-            runtime.clone(),
-            PersistenceWorkerDeps {
-                settings_store,
-                profile_store,
-                profile_env_store,
-                window_geometry_store,
-                destination_gateway: None,
-                sync: None,
-                credential_store: credential_store.clone(),
-                initial_active_profile_id: profile_catalog.active().map(|p| p.profile_id),
-            },
-        );
-        let settings_view = map_settings(&settings);
-        let initial_query = map_ui_preferences_to_query(&settings.ui);
+        let settings_view = map_settings(&startup.settings);
         let platform_capabilities = host_platform_capabilities();
-        let workspace = cx.new(|cx| {
+        let profiles = map_profile_catalog(&startup.profile_catalog);
+        let cores = map_core_registry(&startup.core_store);
+        let initial_notice = startup.initial_notice.clone();
+        let initial_query = initial_query.clone();
+        cx.new(|cx| {
             let mut shell = AppShell::new_with_settings(settings_view, window, cx);
             shell.set_platform_capabilities(platform_capabilities, cx);
             shell.set_snapshot(initial_snapshot, cx);
             shell.set_engine_health(EngineHealthView::External, cx);
-            shell.set_profiles(map_profile_catalog(&profile_catalog), cx);
-            shell.set_cores(map_core_registry(&core_store), cx);
+            shell.set_profiles(profiles, cx);
+            shell.set_cores(cores, cx);
             // B4: what this platform may fetch is fixed at build time, so the
             // panel can describe the offer before anything is scanned.
             shell.set_core_download_offer(map_core_download_offer(), cx);
-            shell.restore_list_preferences(initial_query.clone(), cx);
-            if let Some(message) = startup_notice {
-                shell.set_startup_notice(message, true, cx);
-            } else if let Some(message) = profile_notice.take() {
-                shell.set_startup_notice(message, true, cx);
-            } else if let Some(message) = profile_env_notice.take() {
+            shell.restore_list_preferences(initial_query, cx);
+            if let Some(message) = initial_notice {
                 shell.set_startup_notice(message, true, cx);
             }
             shell
-        });
-        let (query_sender, query_receiver) = watch::channel(map_query(&initial_query));
-        let workspace_subscription = cx.subscribe_in(
-            &workspace,
-            window,
-            |this: &mut Self, _workspace, event: &AppShellEvent, window, cx| match event {
-                AppShellEvent::QueryChanged(query) => {
-                    this.query_sender.send_replace(map_query(query));
-                }
-                AppShellEvent::RetryRequested => {
-                    if let Some(handle) = this.sync.clone() {
-                        this.runtime.spawn(async move {
-                            handle.force_refresh().await;
-                        });
-                    }
-                }
-                AppShellEvent::LoadMoreStoppedRequested => {
-                    this.spawn_load_more_stopped(window, cx);
-                }
-                AppShellEvent::AddDownloadRequested(request) => {
-                    this.spawn_add_download(request.clone(), window, cx);
-                }
-                AppShellEvent::AddDownloadMetadataPreviewRequested(request) => {
-                    this.spawn_add_download_metadata_preview(request.clone(), window, cx);
-                }
-                AppShellEvent::ProbeDownloadUrlRequested(request) => {
-                    this.spawn_probe_download_url(request.clone(), window, cx);
-                }
-                AppShellEvent::PrepareEditTaskRequested(request) => {
-                    this.spawn_prepare_edit_task(request.clone(), window, cx);
-                }
-                AppShellEvent::RelinkEditTaskRequested(request) => {
-                    this.spawn_relink_edit_task(request.clone(), window, cx);
-                }
-                AppShellEvent::FileChecksumRequested(request) => {
-                    this.spawn_file_checksum(request.clone(), window, cx);
-                }
-                AppShellEvent::FileChecksumCancelled(request_id) => {
-                    this.cancel_file_checksum(*request_id);
-                }
-                AppShellEvent::TaskCommandRequested(request) => {
-                    this.spawn_task_command(request.clone(), window, cx);
-                }
-                AppShellEvent::BatchTaskCommandRequested(request) => {
-                    this.spawn_batch_task_command(request.clone(), window, cx);
-                }
-                AppShellEvent::GlobalTaskCommandRequested(request) => {
-                    this.spawn_global_task_command(request.clone(), window, cx);
-                }
-                AppShellEvent::TaskDetailsRequested(request) => {
-                    this.spawn_task_details(request.clone(), window, cx);
-                }
-                AppShellEvent::TaskOpenRequested(request) => {
-                    this.spawn_task_open(request.clone(), window, cx);
-                }
-                AppShellEvent::SettingsSaveRequested(request) => {
-                    this.enqueue_settings_save(request.clone(), window, cx);
-                }
-                AppShellEvent::SettingsExportRequested(request) => {
-                    this.spawn_settings_export(request.clone(), window, cx);
-                }
-                AppShellEvent::SettingsImportRequested(request) => {
-                    this.spawn_settings_import(request.clone(), window, cx);
-                }
-                AppShellEvent::TrackerListRefreshRequested { request_id } => {
-                    this.enqueue_tracker_list_refresh(*request_id, window, cx);
-                }
-                AppShellEvent::DiagnosticExportRequested(request) => {
-                    this.spawn_diagnostic_export(request.clone(), window, cx);
-                }
-                AppShellEvent::SwitchProfileRequested(request) => {
-                    this.handle_switch_profile(request.clone(), window, cx);
-                }
-                AppShellEvent::SaveProfileCatalogRequested(request) => {
-                    this.handle_save_profile_catalog(request.clone(), window, cx);
-                }
-                AppShellEvent::CoreCommandRequested(request) => {
-                    this.handle_core_command(request.clone(), window, cx);
-                }
-                AppShellEvent::CoreDiscoveryRequested { request_id } => {
-                    this.spawn_core_discovery(*request_id, window, cx);
-                }
-                AppShellEvent::CoreDownloadRequested { request_id } => {
-                    this.enqueue_core_download(*request_id, cx);
-                }
-                AppShellEvent::CheckForUpdatesRequested { request_id } => {
-                    this.spawn_update_check(*request_id, window, cx);
-                }
-                AppShellEvent::DownloadUpdateRequested { request_id } => {
-                    this.spawn_update_download(*request_id, window, cx);
-                }
-                AppShellEvent::InstallUpdateRequested => {
-                    this.install_verified_update(cx);
-                }
-                AppShellEvent::CoreSetupOnboardingDismissed => {
-                    this.persist_core_setup_dismissal(cx);
-                }
-                AppShellEvent::HideToTrayRequested => {
-                    this.hide_to_tray(window, cx);
-                }
-                AppShellEvent::ShowFromTrayRequested => {
-                    this.show_from_tray(window, cx);
-                }
-                AppShellEvent::QuitRequested => {
-                    this.quit_application(cx);
-                }
-                AppShellEvent::OsNotificationRequested { title, body, .. } => {
-                    let title = title.clone();
-                    let body = body.clone();
-                    this.runtime.handle().spawn_blocking(move || {
-                        platform::show_os_notification(&title, &body);
+        })
+    }
+
+    fn handle_app_shell_event(
+        &mut self,
+        event: &AppShellEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AppShellEvent::QueryChanged(query) => {
+                self.query_sender.send_replace(map_query(query));
+            }
+            AppShellEvent::RetryRequested => {
+                if let Some(handle) = self.sync.clone() {
+                    self.runtime.spawn(async move {
+                        handle.force_refresh().await;
                     });
                 }
-                AppShellEvent::UiPreferencesChanged {
-                    filter,
-                    sort_key,
-                    sort_direction,
-                } => {
-                    this.persist_ui_preferences(*filter, *sort_key, *sort_direction, cx);
-                }
-                AppShellEvent::WindowGeometryChanged {
-                    x,
-                    y,
-                    width,
-                    height,
-                    maximized,
-                } => {
-                    this.schedule_geometry_save(
-                        WindowGeometry {
-                            x: *x,
-                            y: *y,
-                            width: *width,
-                            height: *height,
-                            maximized: *maximized,
-                        },
-                        cx,
-                    );
-                }
-                AppShellEvent::CompletionPowerActionRequested(action) => {
-                    let action = *action;
-                    let app_action = mapping::map_view_completion_power_action_to_app(action);
-                    let runtime = this.runtime.handle().clone();
-                    tracing::info!(?app_action, "executing completion power action");
-                    cx.spawn_in(window, async move |this, cx| {
-                        let result = runtime
-                            .spawn_blocking(move || platform::execute_power_action(app_action))
-                            .await
-                            .map_err(|error| format!("power action worker failed: {error}"))
-                            .and_then(|res| res);
-                        match result {
-                            Ok(()) => {
-                                if action == CompletionPowerActionView::Shutdown {
-                                    this.update(cx, |this, cx| {
-                                        this.quit_application(cx);
-                                    })
-                                    .ok();
-                                }
-                            }
-                            Err(error) => {
-                                tracing::error!(%error, "failed to execute completion power action");
+            }
+            AppShellEvent::LoadMoreStoppedRequested => {
+                self.spawn_load_more_stopped(window, cx);
+            }
+            AppShellEvent::AddDownloadRequested(request) => {
+                self.spawn_add_download(request.clone(), window, cx);
+            }
+            AppShellEvent::AddDownloadMetadataPreviewRequested(request) => {
+                self.spawn_add_download_metadata_preview(request.clone(), window, cx);
+            }
+            AppShellEvent::ProbeDownloadUrlRequested(request) => {
+                self.spawn_probe_download_url(request.clone(), window, cx);
+            }
+            AppShellEvent::PrepareEditTaskRequested(request) => {
+                self.spawn_prepare_edit_task(request.clone(), window, cx);
+            }
+            AppShellEvent::RelinkEditTaskRequested(request) => {
+                self.spawn_relink_edit_task(request.clone(), window, cx);
+            }
+            AppShellEvent::FileChecksumRequested(request) => {
+                self.spawn_file_checksum(request.clone(), window, cx);
+            }
+            AppShellEvent::FileChecksumCancelled(request_id) => {
+                self.cancel_file_checksum(*request_id);
+            }
+            AppShellEvent::TaskCommandRequested(request) => {
+                self.spawn_task_command(request.clone(), window, cx);
+            }
+            AppShellEvent::BatchTaskCommandRequested(request) => {
+                self.spawn_batch_task_command(request.clone(), window, cx);
+            }
+            AppShellEvent::GlobalTaskCommandRequested(request) => {
+                self.spawn_global_task_command(request.clone(), window, cx);
+            }
+            AppShellEvent::TaskDetailsRequested(request) => {
+                self.spawn_task_details(request.clone(), window, cx);
+            }
+            AppShellEvent::TaskOpenRequested(request) => {
+                self.spawn_task_open(request.clone(), window, cx);
+            }
+            AppShellEvent::SettingsSaveRequested(request) => {
+                self.enqueue_settings_save(request.clone(), window, cx);
+            }
+            AppShellEvent::SettingsExportRequested(request) => {
+                self.spawn_settings_export(request.clone(), window, cx);
+            }
+            AppShellEvent::SettingsImportRequested(request) => {
+                self.spawn_settings_import(request.clone(), window, cx);
+            }
+            AppShellEvent::TrackerListRefreshRequested { request_id } => {
+                self.enqueue_tracker_list_refresh(*request_id, window, cx);
+            }
+            AppShellEvent::DiagnosticExportRequested(request) => {
+                self.spawn_diagnostic_export(request.clone(), window, cx);
+            }
+            AppShellEvent::SwitchProfileRequested(request) => {
+                self.handle_switch_profile(request.clone(), window, cx);
+            }
+            AppShellEvent::SaveProfileCatalogRequested(request) => {
+                self.handle_save_profile_catalog(request.clone(), window, cx);
+            }
+            AppShellEvent::CoreCommandRequested(request) => {
+                self.handle_core_command(request.clone(), window, cx);
+            }
+            AppShellEvent::CoreDiscoveryRequested { request_id } => {
+                self.spawn_core_discovery(*request_id, window, cx);
+            }
+            AppShellEvent::CoreDownloadRequested { request_id } => {
+                self.enqueue_core_download(*request_id, cx);
+            }
+            AppShellEvent::CheckForUpdatesRequested { request_id } => {
+                self.spawn_update_check(*request_id, window, cx);
+            }
+            AppShellEvent::DownloadUpdateRequested { request_id } => {
+                self.spawn_update_download(*request_id, window, cx);
+            }
+            AppShellEvent::InstallUpdateRequested => {
+                self.install_verified_update(cx);
+            }
+            AppShellEvent::CoreSetupOnboardingDismissed => {
+                self.persist_core_setup_dismissal(cx);
+            }
+            AppShellEvent::HideToTrayRequested => {
+                self.hide_to_tray(window, cx);
+            }
+            AppShellEvent::ShowFromTrayRequested => {
+                self.show_from_tray(window, cx);
+            }
+            AppShellEvent::QuitRequested => {
+                self.quit_application(cx);
+            }
+            AppShellEvent::OsNotificationRequested { title, body, .. } => {
+                let title = title.clone();
+                let body = body.clone();
+                self.runtime.handle().spawn_blocking(move || {
+                    platform::show_os_notification(&title, &body);
+                });
+            }
+            AppShellEvent::UiPreferencesChanged {
+                filter,
+                sort_key,
+                sort_direction,
+            } => {
+                self.persist_ui_preferences(*filter, *sort_key, *sort_direction, cx);
+            }
+            AppShellEvent::WindowGeometryChanged {
+                x,
+                y,
+                width,
+                height,
+                maximized,
+            } => {
+                self.schedule_geometry_save(
+                    WindowGeometry {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        maximized: *maximized,
+                    },
+                    cx,
+                );
+            }
+            AppShellEvent::CompletionPowerActionRequested(action) => {
+                let action = *action;
+                let app_action = mapping::map_view_completion_power_action_to_app(action);
+                let runtime = self.runtime.handle().clone();
+                tracing::info!(?app_action, "executing completion power action");
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = runtime
+                        .spawn_blocking(move || platform::execute_power_action(app_action))
+                        .await
+                        .map_err(|error| format!("power action worker failed: {error}"))
+                        .and_then(|res| res);
+                    match result {
+                        Ok(()) => {
+                            if action == CompletionPowerActionView::Shutdown {
                                 this.update(cx, |this, cx| {
-                                    this.workspace.update(cx, |shell, cx| {
-                                        shell.report_power_action_failed(error, cx);
-                                    });
+                                    this.quit_application(cx);
                                 })
                                 .ok();
                             }
                         }
-                    })
-                    .detach();
-                }
-                AppShellEvent::ClipboardSourceCopied(source) => {
-                    this.clipboard_watch.suppress(source.clone());
-                }
-            },
-        );
-        // Intercept the native close control so Minimize-to-tray can keep the
-        // process (and managed engine) alive without destroying the window.
-        {
-            let workspace = workspace.clone();
-            window.on_window_should_close(cx, move |_window, cx| {
-                workspace.update(cx, |shell, cx| shell.handle_window_close_request(cx))
-            });
+                        Err(error) => {
+                            tracing::error!(%error, "failed to execute completion power action");
+                            this.update(cx, |this, cx| {
+                                this.workspace.update(cx, |shell, cx| {
+                                    shell.report_power_action_failed(error, cx);
+                                });
+                            })
+                            .ok();
+                        }
+                    }
+                })
+                .detach();
+            }
+            AppShellEvent::ClipboardSourceCopied(source) => {
+                self.clipboard_watch.suppress(source.clone());
+            }
         }
+    }
 
-        spawn_persistence_event_bridge(persistence_events, window, cx);
+    fn spawn_desktop_workers(
+        runtime: &Arc<Runtime>,
+        settings_store: Option<JsonSettingsStore>,
+        persistence_sender: &mpsc::UnboundedSender<PersistenceCommand>,
+        core_store: &CoreStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DesktopWorkerHandles {
         let mut background_tasks = Vec::new();
-        let tracker_list_sender = if let Some(store) = proxy_reapply_store.clone() {
+        let tracker_list_sender = settings_store.map(|store| {
             let (req_tx, req_rx) = mpsc::unbounded_channel::<TrackerListRefreshRequest>();
             let (res_tx, res_rx) = mpsc::unbounded_channel::<TrackerListRefreshResult>();
             background_tasks.push(spawn_tracker_list_refresh_bridge(
@@ -629,10 +773,8 @@ impl DesktopRoot {
                 runtime.handle().clone(),
                 req_tx.clone(),
             ));
-            Some(req_tx)
-        } else {
-            None
-        };
+            req_tx
+        });
         let core_download_sender = {
             let (req_tx, req_rx) = mpsc::unbounded_channel::<CoreDownloadRequest>();
             let (res_tx, res_rx) = mpsc::unbounded_channel::<CoreDownloadResult>();
@@ -645,90 +787,69 @@ impl DesktopRoot {
             spawn_core_download_result_bridge(res_rx, window, cx);
             Some(req_tx)
         };
+        DesktopWorkerHandles {
+            background_tasks,
+            tracker_list_sender,
+            core_download_sender,
+        }
+    }
 
+    fn spawn_engine_bootstrap(
+        request: EngineBootstrapRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let EngineBootstrapRequest {
+            runtime: bootstrap_runtime,
+            data_dir: bootstrap_data_dir,
+            settings: bootstrap_settings,
+            profile_catalog: bootstrap_catalog,
+            proxy_reapply_store,
+            credential_store,
+            child_spawn_hook,
+            query_receiver,
+            startup_started,
+        } = request;
         // Run heavy startup I/O (remote OS keychain lookup, local aria2c spawn,
         // and SQLite history open) off the GPUI main thread so the first frame
         // paints immediately in `Connecting` state.
-        {
-            let bootstrap_runtime = runtime.clone();
-            let bootstrap_data_dir = data_dir.clone();
-            let bootstrap_settings = settings.clone();
-            let bootstrap_catalog = profile_catalog.clone();
-            let bootstrap_store = proxy_reapply_store;
-            let bootstrap_credentials = credential_store;
-            let bootstrap_started = startup_started;
-            cx.spawn_in(window, async move |this, cx| {
-                let bootstrap_result = bootstrap_runtime
-                    .spawn_blocking({
-                        let runtime_for_sync = bootstrap_runtime.clone();
-                        move || {
-                            create_sync_handle(
-                                &runtime_for_sync,
-                                &bootstrap_data_dir,
-                                &bootstrap_settings,
-                                &bootstrap_catalog,
-                                child_spawn_hook,
-                            )
-                        }
-                    })
-                    .await
-                    .map_err(|error| format!("Engine startup worker failed: {error}"))
-                    .and_then(|result| result);
-
-                this.update_in(cx, |this, _window, cx| {
-                    this.attach_engine_bootstrap(
-                        bootstrap_result,
-                        bootstrap_store,
-                        bootstrap_credentials,
-                        query_receiver,
-                        bootstrap_started,
-                        cx,
-                    );
+        cx.spawn_in(window, async move |this, cx| {
+            let bootstrap_result = bootstrap_runtime
+                .spawn_blocking({
+                    let runtime_for_sync = bootstrap_runtime.clone();
+                    move || {
+                        create_sync_handle(
+                            &runtime_for_sync,
+                            &bootstrap_data_dir,
+                            &bootstrap_settings,
+                            &bootstrap_catalog,
+                            child_spawn_hook,
+                        )
+                    }
                 })
-                .ok();
+                .await
+                .map_err(|error| format!("Engine startup worker failed: {error}"))
+                .and_then(|result| result);
+
+            this.update_in(cx, |this, _window, cx| {
+                this.attach_engine_bootstrap(
+                    bootstrap_result,
+                    proxy_reapply_store,
+                    credential_store,
+                    query_receiver,
+                    startup_started,
+                    cx,
+                );
             })
-            .detach();
-        }
+            .ok();
+        })
+        .detach();
+    }
 
-        let platform = PlatformController::new(&settings, last_saved_geometry);
-        let clipboard_watch = ClipboardWatchController::new(settings.platform.watch_clipboard);
-        let launch_queue = LaunchQueue::new(initial_request, instance_requests);
-
-        let root = Self {
-            workspace,
-            sync: None,
-            download_destination_gateway: None,
-            task_file_gateway: None,
-            local_engine: None,
-            _child_process_job: child_process_job,
-            runtime,
-            shutdown_slot,
-            query_sender,
-            persistence_sender: Some(persistence_sender),
-            persistence_task: Some(persistence_task),
-            background_tasks,
-            settings_persistence_available,
-            tracker_list_sender,
-            core_download_sender,
-            checksum_cancel_sender: None,
-            settings,
-            data_dir: data_dir.clone(),
-            profile_catalog,
-            core_store,
-            updates: UpdateController::default(),
-            platform,
-            clipboard_watch,
-            launch_queue,
-            _workspace_subscription: workspace_subscription,
-        };
-        tracing::info!(
-            elapsed_ms = startup_started.elapsed().as_millis(),
-            "desktop window state constructed"
-        );
-
+    fn start_window_timers_and_onboarding(&self, window: &mut Window, cx: &mut Context<Self>) {
         let updates_enabled = updates_supported();
         let read_only_install = is_read_only_update_install();
-        root.workspace.update(cx, |shell, cx| {
+        self.workspace.update(cx, |shell, cx| {
             shell.configure_updates(updates_enabled, read_only_install, cx);
             if updates_enabled {
                 shell.request_update_check(cx);
@@ -757,7 +878,7 @@ impl DesktopRoot {
         // Probe available disk space on a background blocking thread every 15s
         // so slow SMB/sleeping drives never stall the GPUI render loop.
         {
-            let runtime = root.runtime.handle().clone();
+            let runtime = self.runtime.handle().clone();
             cx.spawn_in(window, async move |this, cx| {
                 loop {
                     let dir = match this
@@ -794,14 +915,14 @@ impl DesktopRoot {
         // could start, the active profile actually wants a local one, and the
         // user has not already been asked. The probe executes `--version`, so it
         // runs off the first frame rather than blocking the window.
-        let wants_local_engine = root
+        let wants_local_engine = self
             .profile_catalog
             .active()
             .is_none_or(|profile| profile.kind == ProfileKind::LocalManaged);
-        if !root.settings.onboarding.core_setup_dismissed && wants_local_engine {
-            let runtime = root.runtime.handle().clone();
-            let probe_data_dir = data_dir.clone();
-            let profile_executable = root
+        if !self.settings.onboarding.core_setup_dismissed && wants_local_engine {
+            let runtime = self.runtime.handle().clone();
+            let probe_data_dir = self.data_dir.clone();
+            let profile_executable = self
                 .profile_catalog
                 .active()
                 .and_then(|profile| profile.executable.clone())
@@ -834,12 +955,12 @@ impl DesktopRoot {
 
         // Launch items that will ask the user something override start-minimized;
         // ones that will auto-submit do not (D-045 §6).
-        let launch_needs_the_window = root
+        let launch_needs_the_window = self
             .launch_queue
-            .needs_window_for_confirmation(root.workspace.read(cx).bridge_requires_confirmation());
+            .needs_window_for_confirmation(self.workspace.read(cx).bridge_requires_confirmation());
         if !launch_needs_the_window
-            && root.settings.platform.start_minimized_to_tray
-            && root.platform.has_tray()
+            && self.settings.platform.start_minimized_to_tray
+            && self.platform.has_tray()
         {
             // Defer hide so the first frame can finish constructing the window.
             cx.spawn_in(window, async move |this, cx| {
@@ -855,8 +976,6 @@ impl DesktopRoot {
         } else {
             show_native_window(window);
         }
-
-        root
     }
 
     fn attach_engine_bootstrap(
@@ -1466,12 +1585,12 @@ impl DesktopRoot {
         cx: &mut Context<Self>,
     ) {
         let runtime = self.runtime.handle().clone();
-        let proxy = settings_bridge::map_download_proxy_config(&self.settings, None).ok();
+        let settings = self.settings.clone();
         cx.spawn_in(window, async move |this, cx| {
             let fallback_id = request.request_id;
             let fallback_url = request.url.clone();
             let result = match runtime
-                .spawn(execute_probe_download_url(request, proxy))
+                .spawn(execute_probe_download_url(request, settings))
                 .await
             {
                 Ok(result) => result,
@@ -1539,13 +1658,13 @@ impl DesktopRoot {
     ) {
         let runtime = self.runtime.handle().clone();
         let sync = self.sync.clone();
-        let proxy = settings_bridge::map_download_proxy_config(&self.settings, None).ok();
+        let settings = self.settings.clone();
         cx.spawn_in(window, async move |this, cx| {
             let fallback_id = request.request_id;
             let fallback_session = request.session.clone();
             let fallback_identity = request.identity.clone();
             let result = match runtime
-                .spawn(execute_relink_edit_task(sync, proxy, request))
+                .spawn(execute_relink_edit_task(sync, settings, request))
                 .await
             {
                 Ok(result) => result,

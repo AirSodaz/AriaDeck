@@ -4,9 +4,9 @@ use super::*;
 
 impl AppShell {
     pub fn configure_updates(&mut self, enabled: bool, portable: bool, cx: &mut Context<Self>) {
-        self.update_enabled = enabled;
-        self.update_portable = portable;
-        self.update_status = if enabled {
+        self.updates.enabled = enabled;
+        self.updates.portable = portable;
+        self.updates.status = if enabled {
             crate::UpdateStatusView::Checking
         } else {
             crate::UpdateStatusView::Disabled
@@ -16,19 +16,19 @@ impl AppShell {
     }
 
     pub fn request_update_check(&mut self, cx: &mut Context<Self>) {
-        if !self.update_enabled
-            || self.pending_update_check.is_some()
-            || self.pending_update_download.is_some()
+        if !self.updates.enabled
+            || self.updates.pending_check.is_some()
+            || self.updates.pending_download.is_some()
             || matches!(
-                self.update_status,
+                self.updates.status,
                 crate::UpdateStatusView::Downloaded { .. }
             )
         {
             return;
         }
         let request_id = self.allocate_request_id();
-        self.pending_update_check = Some(request_id);
-        self.update_status = crate::UpdateStatusView::Checking;
+        self.updates.pending_check = Some(request_id);
+        self.updates.status = crate::UpdateStatusView::Checking;
         self.sync_settings_panel(None, cx);
         cx.emit(AppShellEvent::CheckForUpdatesRequested { request_id });
         cx.notify();
@@ -40,11 +40,11 @@ impl AppShell {
         result: Result<Option<crate::UpdateOfferView>, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_update_check != Some(request_id) {
+        if self.updates.pending_check != Some(request_id) {
             return;
         }
-        self.pending_update_check = None;
-        self.update_status = match result {
+        self.updates.pending_check = None;
+        self.updates.status = match result {
             Ok(None) => crate::UpdateStatusView::Current,
             Ok(Some(offer)) => crate::UpdateStatusView::Available {
                 version: offer.version,
@@ -64,17 +64,17 @@ impl AppShell {
             version,
             installer_available: true,
             ..
-        } = &self.update_status
+        } = &self.updates.status
         else {
             return;
         };
-        if self.update_portable || self.pending_update_download.is_some() {
+        if self.updates.portable || self.updates.pending_download.is_some() {
             return;
         }
         let version = version.clone();
         let request_id = self.allocate_request_id();
-        self.pending_update_download = Some(request_id);
-        self.update_status = crate::UpdateStatusView::Downloading {
+        self.updates.pending_download = Some(request_id);
+        self.updates.status = crate::UpdateStatusView::Downloading {
             version,
             downloaded_bytes: 0,
             total_bytes: None,
@@ -91,12 +91,12 @@ impl AppShell {
         total_bytes: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_update_download != Some(request_id) {
+        if self.updates.pending_download != Some(request_id) {
             return;
         }
-        if let crate::UpdateStatusView::Downloading { version, .. } = &self.update_status {
+        if let crate::UpdateStatusView::Downloading { version, .. } = &self.updates.status {
             let version = version.clone();
-            self.update_status = crate::UpdateStatusView::Downloading {
+            self.updates.status = crate::UpdateStatusView::Downloading {
                 version,
                 downloaded_bytes,
                 total_bytes,
@@ -112,11 +112,11 @@ impl AppShell {
         result: Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_update_download != Some(request_id) {
+        if self.updates.pending_download != Some(request_id) {
             return;
         }
-        self.pending_update_download = None;
-        self.update_status = match result {
+        self.updates.pending_download = None;
+        self.updates.status = match result {
             Ok(version) => crate::UpdateStatusView::Downloaded { version },
             Err(error) => crate::UpdateStatusView::Failed(error),
         };
@@ -125,9 +125,9 @@ impl AppShell {
     }
 
     pub fn request_update_install(&mut self, cx: &mut Context<Self>) {
-        if self.update_portable
+        if self.updates.portable
             || !matches!(
-                self.update_status,
+                self.updates.status,
                 crate::UpdateStatusView::Downloaded { .. }
             )
         {
@@ -137,7 +137,7 @@ impl AppShell {
     }
 
     pub fn set_update_install_error(&mut self, error: String, cx: &mut Context<Self>) {
-        self.update_status = crate::UpdateStatusView::Failed(error);
+        self.updates.status = crate::UpdateStatusView::Failed(error);
         self.sync_settings_panel(None, cx);
         cx.notify();
     }

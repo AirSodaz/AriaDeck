@@ -281,7 +281,7 @@ impl AppShell {
     pub(crate) fn close_power_popover(&mut self, cx: &mut Context<Self>) {
         if self.active_status_popover == Some(StatusBarPopover::Power) {
             self.active_status_popover = None;
-            self.power_popover_previous_focus = None;
+            self.popover_focus.power_previous = None;
             cx.notify();
         }
     }
@@ -351,7 +351,7 @@ impl AppShell {
             Popover::new("power-popover")
                 .anchor(Anchor::BottomRight)
                 .appearance(false)
-                .track_focus(&self.power_popover_focus)
+                .track_focus(&self.popover_focus.power)
                 .open(open)
                 .on_open_change(move |next_open, window, cx| {
                     let _ = shell_change.update(cx, |this, cx| {
@@ -384,7 +384,7 @@ impl AppShell {
         let card = super::status_popover_card(
             div()
                 .id("power-popover-body")
-                .track_focus(&self.power_popover_focus)
+                .track_focus(&self.popover_focus.power)
                 .w(px(264.0))
                 .flex()
                 .flex_col()

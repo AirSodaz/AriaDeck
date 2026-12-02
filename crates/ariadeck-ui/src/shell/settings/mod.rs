@@ -871,28 +871,18 @@ impl SettingsPanelView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let selected = selected.await;
-            let _ = this.update_in(cx, |this, window, cx| match selected {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.apply_picked_path(target, path, window, cx);
+            let _ = this.update_in(cx, |this, window, cx| {
+                match resolve_path_picker_result(&this.translator, selected) {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.apply_picked_path(target, path, window, cx);
+                        }
                     }
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(_)) => {
-                    this.settings_page.error = Some(OperationErrorView {
-                        code: "settings.path_picker_failed".into(),
-                        summary: this.t("error-settings-path-picker-failed"),
-                        retryable: true,
-                    });
-                    cx.notify();
-                }
-                Err(_) => {
-                    this.settings_page.error = Some(OperationErrorView {
-                        code: "settings.path_picker_closed".into(),
-                        summary: this.t("error-settings-path-picker-closed"),
-                        retryable: true,
-                    });
-                    cx.notify();
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.settings_page.error = Some(error);
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1631,9 +1621,9 @@ impl AppShell {
             cores: self.cores.clone(),
             core_setup,
             aria2_version: self.snapshot.capabilities.version.clone(),
-            update_enabled: self.update_enabled,
-            update_portable: self.update_portable,
-            update_status: self.update_status.clone(),
+            update_enabled: self.updates.enabled,
+            update_portable: self.updates.portable,
+            update_status: self.updates.status.clone(),
             pending_settings_save_source: self.pending_settings_save.as_ref().map(|p| p.source),
             pending_tracker_refresh: self.pending_tracker_refresh.is_some(),
         }
@@ -2015,79 +2005,71 @@ impl AppShell {
         cx.notify();
     }
 
-    pub(crate) fn export_diagnostics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_path_picker_result<T, E>(
+        &mut self,
+        selected: Result<Result<Option<T>, E>, impl std::fmt::Debug>,
+        on_selected: impl FnOnce(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        match resolve_path_picker_result(&self.translator, selected) {
+            Ok(Some(value)) => on_selected(self, value, cx),
+            Ok(None) => {}
+            Err(error) => {
+                let message = self.te(&error);
+                self.show_notice(message, true, cx);
+            }
+        }
+    }
+
+    fn spawn_new_path_picker(
+        &mut self,
+        suggested_name: &'static str,
+        on_selected: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let initial_directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let selected = cx.prompt_for_new_path(&initial_directory, Some("ariadeck-diagnostics.zip"));
+        let selected = cx.prompt_for_new_path(&initial_directory, Some(suggested_name));
         cx.spawn_in(window, async move |this, cx| {
             let selected = selected.await;
-            let _ = this.update_in(cx, |this, _window, cx| match selected {
-                Ok(Ok(Some(path))) => {
-                    cx.emit(AppShellEvent::DiagnosticExportRequested(
-                        DiagnosticExportRequestView {
-                            path: path.to_string_lossy().into_owned(),
-                        },
-                    ));
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(_)) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_failed".into(),
-                        summary: this.t("error-settings-path-picker-failed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
-                Err(_) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_closed".into(),
-                        summary: this.t("error-settings-path-picker-closed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.handle_path_picker_result(selected, on_selected, cx);
             });
         })
         .detach();
+    }
+
+    pub(crate) fn export_diagnostics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_new_path_picker(
+            "ariadeck-diagnostics.zip",
+            |_, path, cx| {
+                cx.emit(AppShellEvent::DiagnosticExportRequested(
+                    DiagnosticExportRequestView {
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                ));
+            },
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn export_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_settings_save.is_some() {
             return;
         }
-        let initial_directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let selected = cx.prompt_for_new_path(&initial_directory, Some("ariadeck-settings.json"));
-        cx.spawn_in(window, async move |this, cx| {
-            let selected = selected.await;
-            let _ = this.update_in(cx, |this, _window, cx| match selected {
-                Ok(Ok(Some(path))) => cx.emit(AppShellEvent::SettingsExportRequested(
+        self.spawn_new_path_picker(
+            "ariadeck-settings.json",
+            |_, path, cx| {
+                cx.emit(AppShellEvent::SettingsExportRequested(
                     SettingsExportRequestView {
                         path: path.to_string_lossy().into_owned(),
                     },
-                )),
-                Ok(Ok(None)) => {}
-                Ok(Err(_)) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_failed".into(),
-                        summary: this.t("error-settings-path-picker-failed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
-                Err(_) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_closed".into(),
-                        summary: this.t("error-settings-path-picker-closed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
-            });
-        })
-        .detach();
+                ));
+            },
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn import_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2102,38 +2084,42 @@ impl AppShell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let selected = selected.await;
-            let _ = this.update_in(cx, |this, _window, cx| match selected {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        cx.emit(AppShellEvent::SettingsImportRequested(
-                            SettingsImportRequestView {
-                                path: path.to_string_lossy().into_owned(),
-                            },
-                        ));
-                    }
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(_)) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_failed".into(),
-                        summary: this.t("error-settings-path-picker-failed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
-                Err(_) => {
-                    let error = OperationErrorView {
-                        code: "settings.path_picker_closed".into(),
-                        summary: this.t("error-settings-path-picker-closed"),
-                        retryable: true,
-                    };
-                    let message = this.te(&error);
-                    this.show_notice(message, true, cx);
-                }
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.handle_path_picker_result(
+                    selected,
+                    |_, paths, cx| {
+                        if let Some(path) = paths.into_iter().next() {
+                            cx.emit(AppShellEvent::SettingsImportRequested(
+                                SettingsImportRequestView {
+                                    path: path.to_string_lossy().into_owned(),
+                                },
+                            ));
+                        }
+                    },
+                    cx,
+                );
             });
         })
         .detach();
+    }
+}
+
+fn resolve_path_picker_result<T, E>(
+    translator: &Translator,
+    selected: Result<Result<Option<T>, E>, impl std::fmt::Debug>,
+) -> Result<Option<T>, OperationErrorView> {
+    match selected {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Err(OperationErrorView {
+            code: "settings.path_picker_failed".into(),
+            summary: translator.t("error-settings-path-picker-failed"),
+            retryable: true,
+        }),
+        Err(_) => Err(OperationErrorView {
+            code: "settings.path_picker_closed".into(),
+            summary: translator.t("error-settings-path-picker-closed"),
+            retryable: true,
+        }),
     }
 }
 

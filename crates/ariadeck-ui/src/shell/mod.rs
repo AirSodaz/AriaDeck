@@ -648,6 +648,65 @@ pub(crate) struct AddInputs {
     pub(crate) checksum: Entity<InputState>,
 }
 
+pub(super) struct PopoverFocusState {
+    pub(super) speed: FocusHandle,
+    pub(super) power: FocusHandle,
+    pub(super) activity: FocusHandle,
+    pub(super) speed_previous: Option<WeakFocusHandle>,
+    pub(super) power_previous: Option<WeakFocusHandle>,
+    pub(super) activity_previous: Option<WeakFocusHandle>,
+}
+
+impl PopoverFocusState {
+    fn new(cx: &mut Context<AppShell>) -> Self {
+        Self {
+            speed: cx.focus_handle(),
+            power: cx.focus_handle(),
+            activity: cx.focus_handle(),
+            speed_previous: None,
+            power_previous: None,
+            activity_previous: None,
+        }
+    }
+
+    pub(super) fn previous_mut(
+        &mut self,
+        popover: StatusBarPopover,
+    ) -> &mut Option<WeakFocusHandle> {
+        match popover {
+            StatusBarPopover::Speed => &mut self.speed_previous,
+            StatusBarPopover::Power => &mut self.power_previous,
+            StatusBarPopover::Activity => &mut self.activity_previous,
+        }
+    }
+}
+
+pub(super) struct UpdateUiState {
+    pub(super) status: crate::UpdateStatusView,
+    pub(super) enabled: bool,
+    pub(super) portable: bool,
+    pub(super) pending_check: Option<RequestId>,
+    pub(super) pending_download: Option<RequestId>,
+}
+
+impl Default for UpdateUiState {
+    fn default() -> Self {
+        Self {
+            status: crate::UpdateStatusView::Disabled,
+            enabled: false,
+            portable: false,
+            pending_check: None,
+            pending_download: None,
+        }
+    }
+}
+
+struct ShellSubscriptions {
+    _search: Subscription,
+    _window_bounds: Subscription,
+    _window_appearance: Subscription,
+}
+
 pub struct AppShell {
     window_handle: AnyWindowHandle,
     theme: Theme,
@@ -672,11 +731,7 @@ pub struct AppShell {
     settings_panel: Option<(Entity<settings::SettingsPanelView>, Subscription)>,
     /// Discovery / verified-download state for the shared Get-aria2 panel (B4).
     core_setup: CoreSetupState,
-    update_status: crate::UpdateStatusView,
-    update_enabled: bool,
-    update_portable: bool,
-    pending_update_check: Option<RequestId>,
-    pending_update_download: Option<RequestId>,
+    updates: UpdateUiState,
     /// Set once the user has confirmed a browser hand-off in this session. Only
     /// consulted when cookies *and* auto-submit are both on, which D-045 §6 makes
     /// the one configuration that never gets a fully silent path.
@@ -693,12 +748,7 @@ pub struct AppShell {
     details_drawer_width: f32,
     details_sheet_open: bool,
     active_status_popover: Option<StatusBarPopover>,
-    speed_popover_focus: FocusHandle,
-    power_popover_focus: FocusHandle,
-    activity_popover_focus: FocusHandle,
-    speed_popover_previous_focus: Option<WeakFocusHandle>,
-    power_popover_previous_focus: Option<WeakFocusHandle>,
-    activity_popover_previous_focus: Option<WeakFocusHandle>,
+    popover_focus: PopoverFocusState,
     context_menu_target: Option<TaskIdentity>,
     power_had_active_tasks: bool,
     power_countdown_generation: u64,
@@ -714,9 +764,7 @@ pub struct AppShell {
     list_scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     rendered_range: Range<usize>,
-    _search_subscription: Subscription,
-    _window_bounds_subscription: Subscription,
-    _window_appearance_subscription: Subscription,
+    _subscriptions: ShellSubscriptions,
 }
 
 impl gpui::EventEmitter<AppShellEvent> for AppShell {}
@@ -827,11 +875,7 @@ impl AppShell {
             active_kit_modal: None,
             settings_panel: None,
             core_setup: CoreSetupState::default(),
-            update_status: crate::UpdateStatusView::Disabled,
-            update_enabled: false,
-            update_portable: false,
-            pending_update_check: None,
-            pending_update_download: None,
+            updates: UpdateUiState::default(),
             bridge_auto_submit_unlocked: false,
             titlebar_drag_pending: false,
             pending_settings_save: None,
@@ -845,12 +889,7 @@ impl AppShell {
             details_drawer_width: DETAILS_DRAWER_WIDTH,
             details_sheet_open: false,
             active_status_popover: None,
-            speed_popover_focus: cx.focus_handle(),
-            power_popover_focus: cx.focus_handle(),
-            activity_popover_focus: cx.focus_handle(),
-            speed_popover_previous_focus: None,
-            power_popover_previous_focus: None,
-            activity_popover_previous_focus: None,
+            popover_focus: PopoverFocusState::new(cx),
             context_menu_target: None,
             power_had_active_tasks: false,
             power_countdown_generation: 0,
@@ -865,9 +904,11 @@ impl AppShell {
             list_scroll: UniformListScrollHandle::new(),
             focus_handle,
             rendered_range: 0..0,
-            _search_subscription: search_subscription,
-            _window_bounds_subscription: window_bounds_subscription,
-            _window_appearance_subscription: window_appearance_subscription,
+            _subscriptions: ShellSubscriptions {
+                _search: search_subscription,
+                _window_bounds: window_bounds_subscription,
+                _window_appearance: window_appearance_subscription,
+            },
         }
     }
 
@@ -1418,13 +1459,7 @@ impl AppShell {
                     | TaskCommandView::MoveToQueueBottom => {}
                 }
             }
-            CommandOutcomeView::Failure(mut error) => {
-                if error.outcome_unknown() {
-                    error.summary = format!(
-                        "Command outcome is unknown; AriaDeck will not retry it automatically. {}",
-                        error.summary
-                    );
-                }
+            CommandOutcomeView::Failure(error) => {
                 if matches!(result.command, TaskCommandView::SetOutputName { .. }) {
                     if let Some(ActiveModal::OutputName { dialog, .. }) = &mut self.active_modal {
                         dialog.error = Some(error);
@@ -1474,13 +1509,7 @@ impl AppShell {
             CommandOutcomeView::Success { .. } => {
                 self.show_notice(self.t(result.command.success_message_key()), false, cx);
             }
-            CommandOutcomeView::Failure(mut error) => {
-                if error.outcome_unknown() {
-                    error.summary = format!(
-                        "Command outcome is unknown; AriaDeck will not retry it automatically. {}",
-                        error.summary
-                    );
-                }
+            CommandOutcomeView::Failure(error) => {
                 self.show_notice(self.te(&error), true, cx);
             }
         }

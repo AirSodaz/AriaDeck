@@ -143,6 +143,7 @@ mod tests {
             crate::IconName::Server,
             crate::IconName::Users,
             crate::IconName::HardDrive,
+            crate::IconName::ResizeCorner,
             crate::IconName::WindowMinimize,
             crate::IconName::WindowMaximize,
             crate::IconName::WindowRestore,
