@@ -33,24 +33,11 @@ fn open_test_shell_sized(
 ) -> (Entity<AppShell>, gpui::VisualTestContext) {
     cx.update(crate::init);
     let mut shell_entity: Option<Entity<AppShell>> = None;
-    let window = cx
-        .update(|cx| {
-            cx.open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
-                        Default::default(),
-                        viewport,
-                    ))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let shell = cx.new(|cx| build(window, cx));
-                    shell_entity = Some(shell.clone());
-                    cx.new(|cx| gpui_kit::component::Root::new(shell, window, cx))
-                },
-            )
-        })
-        .expect("open test root window");
+    let window = cx.open_window(viewport, |window, cx| {
+        let shell = cx.new(|cx| build(window, cx));
+        shell_entity = Some(shell.clone());
+        gpui_kit::component::Root::new(shell, window, cx)
+    });
     let shell = shell_entity.expect("shell created inside root window");
     let visual_cx = gpui::VisualTestContext::from_window(window.into(), cx);
     (shell, visual_cx)

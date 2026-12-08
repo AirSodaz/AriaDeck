@@ -111,7 +111,7 @@ fn main() {
                 window_options.icon = window_icon();
                 window_options.window_decorations = Some(gpui::WindowDecorations::Client);
             }
-            let open_result = gpui_kit::open_window(window_options, cx, {
+            let open_task = gpui_kit::open_window(window_options, cx, {
                 let runtime = app_runtime.clone();
                 let shutdown_slot = app_shutdown_slot.clone();
                 let initial_request = initial_request.clone();
@@ -130,13 +130,14 @@ fn main() {
                 }
             });
 
-            if let Err(error) = open_result {
-                tracing::error!(?error, "failed to open the AriaDeck window");
-                cx.quit();
-                return;
-            }
-
-            cx.activate(true);
+            cx.spawn(async move |cx| match open_task.await {
+                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Err(error) => {
+                    tracing::error!(?error, "failed to open the AriaDeck window");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 
     // Wait on the main thread for persistence flush, sync stop, and managed

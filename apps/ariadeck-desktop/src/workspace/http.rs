@@ -6,7 +6,11 @@
 //! response size limits while streaming chunks rather than relying solely on
 //! `Content-Length`.
 
-use std::{path::Path, sync::OnceLock, time::Duration};
+use std::{
+    path::Path,
+    sync::{Once, OnceLock},
+    time::Duration,
+};
 
 use ariadeck_application::{DownloadProxyConfig, DownloadProxyMode};
 use secrecy::ExposeSecret;
@@ -14,8 +18,21 @@ use secrecy::ExposeSecret;
 pub(crate) const USER_AGENT: &str = concat!("AriaDeck/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECT_HOPS: usize = 5;
 
+static INIT_RUSTLS_PROVIDER: Once = Once::new();
 static SHARED_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static SHARED_DIRECT_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+/// Install `ring` as the process-level `rustls` crypto provider before
+/// constructing any `reqwest::Client` (`rustls-no-provider` requires one).
+fn ensure_rustls_provider() {
+    INIT_RUSTLS_PROVIDER.call_once(|| {
+        // Workspace TLS (including tokio-tungstenite) standardizes on `ring` to
+        // avoid pulling `aws-lc-sys` native build dependencies; rustls 0.23.48
+        // deprecated `ring::default_provider` due to lacking post-quantum KX.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
 
 fn is_https_to_http_downgrade(previous_schemes: &[&str], next_scheme: &str) -> bool {
     previous_schemes.contains(&"https") && next_scheme == "http"
@@ -40,6 +57,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 
 fn shared_http_client(label: &str) -> Result<&'static reqwest::Client, String> {
     let client = SHARED_HTTP_CLIENT.get_or_init(|| {
+        ensure_rustls_provider();
         reqwest::Client::builder()
             .redirect(redirect_policy())
             .user_agent(USER_AGENT)
@@ -53,6 +71,7 @@ fn shared_http_client(label: &str) -> Result<&'static reqwest::Client, String> {
 
 fn shared_direct_http_client(label: &str) -> Result<&'static reqwest::Client, String> {
     let client = SHARED_DIRECT_HTTP_CLIENT.get_or_init(|| {
+        ensure_rustls_provider();
         reqwest::Client::builder()
             .no_proxy()
             .redirect(redirect_policy())
@@ -277,6 +296,7 @@ fn build_probe_client(proxy: Option<&DownloadProxyConfig>) -> Result<reqwest::Cl
     let Some(proxy) = proxy.filter(|cfg| cfg.mode != DownloadProxyMode::Disabled) else {
         return shared_direct_http_client("probe").cloned();
     };
+    ensure_rustls_provider();
     let mut builder = reqwest::Client::builder()
         .redirect(redirect_policy())
         .user_agent(USER_AGENT);

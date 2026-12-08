@@ -38,7 +38,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 
 ## Apache-2.0
 
-- borsh-derive 1.8.1
+- borsh-derive 1.9.0
 - ciborium 0.2.2
 - ciborium-io 0.2.2
 - ciborium-ll 0.2.2
@@ -46,46 +46,45 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - gethostname 1.1.0
 - gl_generator 0.14.0
 - glutin_wgl_sys 0.6.1
-- gpui-base 0.12.0
-- gpui-component 0.12.0
-- gpui-component-macros 0.12.0
-- gpui-fast 0.1.20
-- gpui-fast-apple 0.1.20
-- gpui-fast-linux 0.1.20
-- gpui-fast-macos 0.1.20
-- gpui-fast-macros 0.1.20
-- gpui-fast-platform 0.1.20
-- gpui-fast-scheduler 0.1.20
-- gpui-fast-web 0.1.20
-- gpui-fast-wgpu 0.1.20
-- gpui-fast-windows 0.1.20
-- gpui-kit 0.12.0
-- gpui-kit-assets 0.12.0
-- gpui-pre 0.3.15
-- gpui-pre-apple 0.3.15
-- gpui-pre-bench-metrics 0.3.15
-- gpui-pre-collections 0.3.15
-- gpui-pre-derive-refineable 0.3.15
-- gpui-pre-http-client 0.3.15
-- gpui-pre-ios 0.3.15
-- gpui-pre-linux 0.3.15
-- gpui-pre-macos 0.3.15
-- gpui-pre-macros 0.3.15
-- gpui-pre-platform 0.3.15
-- gpui-pre-refineable 0.3.15
-- gpui-pre-scheduler 0.3.15
-- gpui-pre-shared-string 0.3.15
-- gpui-pre-sum-tree 0.3.15
-- gpui-pre-util 0.3.15
-- gpui-pre-web 0.3.15
-- gpui-pre-wgpu 0.3.15
-- gpui-pre-windows 0.3.15
-- gpui-pre-ztracing 0.3.15
-- gpui-pre-ztracing-macro 0.3.15
+- gpui-base 0.13.0
+- gpui-component 0.13.0
+- gpui-component-macros 0.13.0
+- gpui-fast 0.1.22
+- gpui-fast-apple 0.1.22
+- gpui-fast-d3d11 0.1.22
+- gpui-fast-linux 0.1.22
+- gpui-fast-macos 0.1.22
+- gpui-fast-macros 0.1.22
+- gpui-fast-platform 0.1.22
+- gpui-fast-scheduler 0.1.22
+- gpui-fast-web 0.1.22
+- gpui-fast-wgpu 0.1.22
+- gpui-fast-windows 0.1.22
+- gpui-kit 0.13.0
+- gpui-kit-assets 0.13.0
+- gpui-pre 0.3.16
+- gpui-pre-apple 0.3.16
+- gpui-pre-bench-metrics 0.3.16
+- gpui-pre-d3d11 0.3.16
+- gpui-pre-derive-refineable 0.3.16
+- gpui-pre-http-client 0.3.16
+- gpui-pre-ios 0.3.16
+- gpui-pre-linux 0.3.16
+- gpui-pre-macos 0.3.16
+- gpui-pre-macros 0.3.16
+- gpui-pre-platform 0.3.16
+- gpui-pre-refineable 0.3.16
+- gpui-pre-scheduler 0.3.16
+- gpui-pre-shared-string 0.3.16
+- gpui-pre-sum-tree 0.3.16
+- gpui-pre-util 0.3.16
+- gpui-pre-web 0.3.16
+- gpui-pre-wgpu 0.3.16
+- gpui-pre-windows 0.3.16
 - khronos_api 3.1.0
 - similar 2.7.0
 - spirv 0.4.0+sdk-1.4.341.0
-- sync_wrapper 1.0.2
+- sync_wrapper 1.0.3
 - unicode-linebreak 0.1.5
 - zopfli 0.8.4
 
@@ -112,7 +111,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 ## Apache-2.0 OR ISC OR MIT
 
 - hyper-rustls 0.27.10
-- rustls 0.23.47
+- rustls 0.23.48
 - rustls-native-certs 0.8.5
 - rustls-pemfile 2.2.0
 
@@ -121,13 +120,13 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - addr2line 0.27.1
 - async-channel 2.5.0
 - async-executor 1.14.1
-- async-fs 2.2.0
+- async-fs 2.3.0
 - async-io 2.6.0
 - async-lock 3.5.0
 - async-net 2.0.0
-- async-process 2.5.0
-- async-signal 0.2.14
-- async-task 4.7.1
+- async-process 2.6.0
+- async-signal 0.2.15
+- async-task 4.8.0
 - atomic-waker 1.1.2
 - atspi 0.29.0
 - atspi-common 0.13.0
@@ -144,15 +143,20 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - criterion 0.8.2
 - criterion-plot 0.8.2
 - ctor 1.0.14
-- ctutils 0.4.8
+- ctutils 0.4.9
 - equivalent 1.0.3
 - event-listener 5.4.2
 - event-listener-strategy 0.5.4
 - fastrand 2.5.0
+- fearless_simd 1.3.0
+- filtra 0.1.1
+- filtra_core 0.1.1
+- filtra_kernels 0.1.1
+- filtra_types 0.1.1
 - fluent-bundle 0.16.0
 - fluent-langneg 0.13.1
 - fluent-syntax 0.12.0
-- futures-lite 2.6.1
+- futures-lite 2.7.0
 - idna_adapter 1.2.2
 - indexmap 2.14.2
 - intl-memoizer 0.5.3
@@ -160,7 +164,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - linebender_resource_handle 0.1.1
 - link-section 0.19.4
 - linktime-proc-macro 0.2.3
-- muda 0.22.0
+- muda 0.22.2
 - multiversion_no_op 1.0.0
 - no_std_io2 0.9.4
 - nohash-hasher 0.2.0
@@ -169,21 +173,22 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - parking 2.2.1
 - pin-project 1.2.0
 - pin-project-internal 1.2.0
-- pin-project-lite 0.2.18
-- polling 3.11.0
+- pin-project-lite 0.2.19
+- polling 3.12.0
 - portable-atomic 1.15.0
 - portable-atomic-util 0.2.8
 - resvg 0.49.0
-- resvg 0.50.0
-- rustc-hash 2.1.3
+- resvg 0.51.0
+- rustc-hash 2.1.4
 - secrecy 0.10.3
+- simd_cesu8 1.2.1
 - simplecss 0.2.2
 - smol 2.0.2
 - svgtypes 0.16.2
 - swash 0.2.10
 - tinytemplate 1.2.1
 - usvg 0.49.0
-- usvg 0.50.0
+- usvg 0.51.0
 - utf8_iter 1.1.0
 - utf_types 1.0.0
 - uuid 1.29.3
@@ -263,6 +268,10 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - constant_time_eq 0.6.2
 - dunce 1.0.5
 
+## CDLA-Permissive-2.0
+
+- webpki-root-certs 1.0.12
+
 ## ISC
 
 - inotify 0.11.5
@@ -288,6 +297,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - calloop-wayland-source 0.4.1
 - cfg_aliases 0.2.2
 - color_quant 1.1.0
+- combine 4.6.9
 - conv 0.3.3
 - convert_case 0.10.0
 - convert_case 0.11.0
@@ -306,7 +316,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - filedescriptor 0.8.3
 - float-cmp 0.9.0
 - fluent-uri 0.1.4
-- fontconfig-parser 0.5.8
+- fontconfig-parser 0.5.9
 - fontdb 0.23.0
 - fontdb 0.24.0
 - freetype-sys 0.20.1
@@ -314,11 +324,11 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - globwalk 0.8.1
 - h2 0.4.21
 - harfrust 0.12.0
-- harfrust 0.15.0
+- harfrust 0.16.2
 - harfrust 0.5.2
 - http-body 1.1.0
 - http-body-util 0.1.5
-- hyper 1.13.0
+- hyper 1.13.1
 - hyper-util 0.1.21
 - ico 0.6.0
 - imagesize 0.15.0
@@ -416,7 +426,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - synstructure 0.14.0
 - sysinfo 0.31.4
 - sysinfo 0.40.5
-- taffy 0.15.1
+- taffy 0.16.1
 - tao-core-video-sys 0.2.0
 - tiff 0.11.3
 - tokio 1.54.1
@@ -449,7 +459,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - wayland-protocols-wlr 0.3.12
 - wayland-scanner 0.31.11
 - wayland-sys 0.31.11
-- which 8.0.6
+- which 8.0.7
 - windows-capture 1.5.0
 - winnow 0.7.15
 - winnow 1.0.5
@@ -457,7 +467,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - winres 0.1.12
 - x11 2.21.0
 - xcb 1.7.1
-- xcursor 0.3.11
+- xcursor 0.3.12
 - xim-ctext 0.3.0
 - xim-parser 0.2.2
 - xkbcommon 0.8.0
@@ -494,24 +504,24 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - accesskit 0.24.1
 - accesskit 0.25.2
 - accesskit_atspi_common 0.19.1
-- accesskit_atspi_common 0.21.1
+- accesskit_atspi_common 0.21.2
 - accesskit_consumer 0.38.0
-- accesskit_consumer 0.39.2
+- accesskit_consumer 0.39.3
 - accesskit_macos 0.26.3
-- accesskit_macos 0.27.2
+- accesskit_macos 0.27.3
 - accesskit_unix 0.22.1
-- accesskit_unix 0.24.1
+- accesskit_unix 0.24.2
 - accesskit_windows 0.34.0
-- accesskit_windows 0.35.2
+- accesskit_windows 0.35.3
 - aes 0.8.4
 - aes 0.9.4
-- ahash 0.8.15
+- ahash 0.8.16
 - aligned 0.4.3
 - allocator-api2 0.2.22
-- android_system_properties 0.1.6
+- android_system_properties 0.1.7
 - anes 0.1.6
 - annotate-snippets 0.12.18
-- anstyle 1.0.14
+- anstyle 1.0.15
 - anyhow 1.0.105
 - apple-native-keyring-store 1.0.3
 - arbitrary 1.5.0
@@ -531,20 +541,19 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - bit_field 0.10.4
 - bitflags 2.13.2
 - block-buffer 0.10.4
-- block-buffer 0.12.1
+- block-buffer 0.12.2
 - block-padding 0.3.3
 - block-padding 0.4.2
-- borsh 1.8.1
+- borsh 1.9.0
 - bstr 1.14.0
 - bumpalo 3.20.4
 - c-enum 0.2.3
 - cast 0.3.0
 - cbc 0.1.2
 - cbc 0.2.1
-- cc 1.12.0
+- cc 1.13.0
 - cfg-if 1.0.5
 - chacha20 0.10.2
-- chrono 0.4.45
 - cipher 0.4.4
 - cipher 0.5.2
 - clap 4.6.10
@@ -595,7 +604,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - errno 0.3.15
 - euclid 0.22.14
 - fdeflate 0.3.7
-- find-msvc-tools 0.1.16
+- find-msvc-tools 0.1.17
 - fixedbitset 0.5.9
 - flate2 1.1.11
 - font-types 0.11.3
@@ -613,7 +622,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - futures-util 0.3.34
 - getrandom 0.2.17
 - getrandom 0.3.4
-- getrandom 0.4.3
+- getrandom 0.4.4
 - gif 0.14.2
 - gimli 0.34.0
 - glob 0.3.4
@@ -639,8 +648,6 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - http 1.6.0
 - httparse 1.10.1
 - hybrid-array 0.4.15
-- iana-time-zone 0.1.65
-- iana-time-zone-haiku 0.1.2
 - idna 1.1.0
 - image 0.25.10
 - image-webp 0.2.5
@@ -652,6 +659,8 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - itertools 0.13.0
 - itertools 0.14.0
 - itoa 1.0.19
+- jni 0.22.4
+- jni-macros 0.22.4
 - jni-sys 0.3.1
 - jni-sys 0.4.1
 - jni-sys-macros 0.4.1
@@ -739,22 +748,23 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - raw-window-metal 1.1.0
 - rayon 1.12.0
 - rayon-core 1.13.0
-- rcgen 0.14.10
+- rcgen 0.14.12
 - read-fonts 0.37.0
 - read-fonts 0.41.0
-- read-fonts 0.46.0
+- read-fonts 0.47.0
 - ref-cast 1.0.27
 - ref-cast-impl 1.0.27
 - regex 1.13.2
 - regex-automata 0.4.19
 - regex-syntax 0.8.12
 - renderdoc-sys 1.1.0
-- reqwest 0.12.28
+- reqwest 0.13.5
 - ropey 2.0.0-beta.1
-- roxmltree 0.20.0
 - roxmltree 0.21.2
 - rustc_version 0.4.1
 - rustls-pki-types 1.16.0
+- rustls-platform-verifier 0.7.1
+- rustls-platform-verifier-android 0.2.0
 - rustversion 1.0.23
 - scopeguard 1.2.0
 - screencapturekit 0.2.8
@@ -769,7 +779,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - serde_core 1.0.229
 - serde_derive 1.0.229
 - serde_derive_internals 0.30.0
-- serde_json 1.0.154
+- serde_json 1.0.157
 - serde_repr 0.1.21
 - serde_spanned 0.6.9
 - serde_spanned 1.1.3
@@ -778,12 +788,12 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - sha2 0.10.9
 - sha2 0.11.3
 - shlex 2.0.1
-- signal-hook-registry 1.4.8
+- signal-hook-registry 1.4.9
 - simdutf8 0.1.5
 - siphasher 1.0.4
 - skrifa 0.40.0
 - skrifa 0.44.0
-- skrifa 0.49.0
+- skrifa 0.50.0
 - smallvec 1.16.6
 - smol_str 0.3.7
 - socket2 0.6.5
@@ -819,7 +829,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - toml_parser 1.1.7+spec-1.1.0
 - toml_write 0.1.2
 - toml_writer 1.2.0+spec-1.1.0
-- tray-icon 0.27.0
+- tray-icon 0.28.0
 - triomphe 0.1.17
 - ttf-parser 0.25.1
 - tungstenite 0.30.0
@@ -847,7 +857,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - web-sys 0.3.107
 - web-time 1.1.0
 - weezl 0.1.12
-- wgpu 30.0.1
+- wgpu 30.0.2
 - wgpu-core 30.0.2
 - wgpu-core-deps-apple 30.0.2
 - wgpu-core-deps-emscripten 30.0.2
@@ -929,7 +939,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 ## MIT OR Apache-2.0 OR LGPL-2.1-or-later
 
 - r-efi 5.3.0
-- r-efi 6.0.0
+- r-efi 7.2.0
 
 ## MIT OR Apache-2.0 OR Zlib
 
@@ -964,7 +974,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - itertools 0.10.5
 - khronos-egl 6.0.0
 - mac 0.1.1
-- mac-notification-sys 0.6.15
+- mac-notification-sys 0.6.16
 - minimal-lexical 0.2.1
 - num-bigint-dig 0.9.1
 - page_size 0.6.0
@@ -1034,12 +1044,17 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - byteorder-lite 0.1.0
 - globset 0.4.22
 - ignore 0.4.35
+- jiff 0.2.46
 - jiff 1.1.0
+- jiff-core 0.1.8
 - jiff-core 1.1.0
+- jiff-static 0.2.46
 - jiff-static 1.1.0
+- jiff-tzdb 0.1.10
 - jiff-tzdb 1.0.0
+- jiff-tzdb-platform 0.1.3
 - jiff-tzdb-platform 1.0.0
-- memchr 2.8.3
+- memchr 2.8.4
 - termcolor 1.4.1
 - winapi-util 0.1.11
 

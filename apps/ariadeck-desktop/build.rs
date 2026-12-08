@@ -36,7 +36,9 @@ fn main() {
     let svg_data = fs::read(&svg_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", svg_path.display()));
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_data(&svg_data, &opt).expect("failed to parse icon.svg");
+    let resolvers = usvg::Resolvers::default();
+    let tree =
+        usvg::Tree::from_data(&svg_data, &opt, &resolvers).expect("failed to parse icon.svg");
 
     // ── Tray monochrome template silhouettes (straight RGBA for OS tray APIs) ─
     for (filename, fill, bar_opacity) in [
@@ -52,7 +54,7 @@ fn main() {
   </g>
 </svg>"#
         );
-        let template_tree = usvg::Tree::from_data(template_svg.as_bytes(), &opt)
+        let template_tree = usvg::Tree::from_data(template_svg.as_bytes(), &opt, &resolvers)
             .expect("failed to parse tray template svg");
         let rgba = render_pixmap(&template_tree, 32, 32).take_demultiplied();
         fs::write(out_dir.join(filename), &rgba)

@@ -32,7 +32,7 @@ fluent-bundle = "0.16.0"
 fluent-syntax = "0.12.0"
 futures = "0.3.31"
 futures-util = "0.3.31"
-gpui-kit = { version = "0.12.0", default-features = true }
+gpui-kit = { version = "0.13.0", default-features = true }
 image = { version = "0.25.10", default-features = false }
 interprocess = { version = "2.4.9", features = ["tokio"] }
 keyring = "4.1.5"
@@ -41,10 +41,11 @@ md-5 = "0.11.0"
 minisign-verify = "0.3.0"
 notify-rust = "4.19.0"
 quick-xml = "0.42.0"
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
+serde_json = "1.0.157"
 secrecy = "0.10.3"
 semver = "1.0.27"
 sha1 = "0.11.0"
@@ -58,7 +59,7 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 trash = "5.4.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
-tray-icon = { version = "0.27.0", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 url = { version = "2.5.9", features = ["serde"] }
 unic-langid = { version = "0.9.6", features = ["macros"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }

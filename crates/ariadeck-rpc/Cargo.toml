@@ -23,7 +23,7 @@ url.workspace = true
 
 [dev-dependencies]
 lava_torrent.workspace = true
-rcgen = "0.14.5"
+rcgen = "0.14.12"
 tempfile.workspace = true
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["logging", "ring", "tls12"] }
 uuid.workspace = true

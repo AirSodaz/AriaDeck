@@ -25,6 +25,7 @@ minisign-verify.workspace = true
 notify-rust.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 secrecy.workspace = true
 semver.workspace = true
 serde_json.workspace = true
@@ -48,7 +49,7 @@ winreg.workspace = true
 
 [build-dependencies]
 ico = "0.6.0"
-resvg = "0.50.0"
+resvg = "0.51.0"
 winres = "0.1.12"
 
 [dev-dependencies]
