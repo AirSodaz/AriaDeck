@@ -50,7 +50,7 @@ pub use privacy::{
 };
 pub use rpc_endpoint::{
     RpcEndpointValidationError, is_loopback_endpoint, validate_rpc_endpoint,
-    validate_rpc_endpoint_shape,
+    validate_rpc_endpoint_shape, validate_rpc_endpoint_shape_str,
 };
 pub use task::{
     DownloadFilter, DownloadSort, DownloadStatus, DownloadTask, EnginePath, SortDirection, SortKey,

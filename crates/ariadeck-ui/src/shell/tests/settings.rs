@@ -1059,6 +1059,174 @@ fn profile_catalog_can_switch_and_add_drafts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn profile_editor_apply_saves_immediately_validates_remote_and_cancel_discards_new_draft(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = AppShell::new(Theme::dark(), window, cx);
+        shell.set_profiles(
+            ProfileCatalogView {
+                active_profile_id: "p1".into(),
+                profiles: vec![
+                    ProfileEntryView {
+                        profile_id: "p1".into(),
+                        name: "Local".into(),
+                        kind: ProfileKindView::LocalManaged,
+                        executable: String::new(),
+                        download_dir: "D:/Downloads".into(),
+                        endpoint: String::new(),
+                        has_secret: false,
+                    },
+                    ProfileEntryView {
+                        profile_id: "p2".into(),
+                        name: "NAS".into(),
+                        kind: ProfileKindView::RemoteRpc,
+                        executable: String::new(),
+                        download_dir: "D:/Downloads".into(),
+                        endpoint: "wss://nas.example/jsonrpc".into(),
+                        has_secret: false,
+                    },
+                ],
+            },
+            cx,
+        );
+        shell
+    });
+
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = view.update(cx, |_, cx| {
+        cx.subscribe(&view, move |_, _, event: &AppShellEvent, _| {
+            sink.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+        })
+    });
+
+    // 1. Canceling a newly added draft removes the unsaved row without saving.
+    view.update_in(cx, |shell, window, cx| {
+        shell.open_settings_page(SettingsCategory::Profiles, window, cx);
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.add_draft_local_profile(window, cx);
+            panel.close_profile_editor(window, cx);
+        });
+    });
+    view.update_in(cx, |shell, window, cx| {
+        assert_eq!(shell.profiles.profiles.len(), 2);
+        // Canceling edit of an existing profile keeps it intact.
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.open_profile_editor("p2".into(), window, cx);
+            panel.close_profile_editor(window, cx);
+        });
+    });
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.profiles.profiles.len(), 2);
+    });
+    assert!(
+        events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "canceling editor must not trigger catalog persistence"
+    );
+
+    // 2. Invalid remote RPC endpoint is rejected before closing editor or saving.
+    view.update_in(cx, |shell, window, cx| {
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.add_draft_remote_profile(window, cx);
+            panel
+                .settings_inputs
+                .profile_name
+                .update(cx, |input, cx| input.set_value("Seedbox", window, cx));
+            panel
+                .settings_inputs
+                .profile_endpoint
+                .update(cx, |input, cx| {
+                    input.set_value("http://seedbox.example/rpc", window, cx);
+                });
+            panel.apply_profile_editor(window, cx);
+            assert!(
+                panel.settings_page.editing_profile_id.is_some(),
+                "editor must stay open when remote endpoint is invalid"
+            );
+        });
+    });
+    assert!(
+        !events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|event| matches!(event, AppShellEvent::SaveProfileCatalogRequested { .. })),
+        "invalid remote endpoint must not emit SaveProfileCatalogRequested"
+    );
+
+    // 3. Valid remote RPC endpoint closes editor and immediately emits SaveProfileCatalogRequested.
+    view.update_in(cx, |shell, window, cx| {
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel
+                .settings_inputs
+                .profile_endpoint
+                .update(cx, |input, cx| {
+                    input.set_value("wss://seedbox.example:6800/jsonrpc", window, cx);
+                });
+            panel.apply_profile_editor(window, cx);
+            assert!(panel.settings_page.editing_profile_id.is_none());
+        });
+    });
+    {
+        let recorded = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved = recorded
+            .iter()
+            .find_map(|event| match event {
+                AppShellEvent::SaveProfileCatalogRequested(req) => Some(&req.catalog),
+                _ => None,
+            })
+            .expect("Apply changes must immediately emit SaveProfileCatalogRequested");
+        assert!(saved.profiles.iter().any(|profile| {
+            profile.name == "Seedbox"
+                && profile.endpoint == "wss://seedbox.example:6800/jsonrpc"
+        }));
+    }
+
+    // 4. Clicking Save profiles while editor is open flushes in-progress edits first.
+    view.update_in(cx, |shell, window, cx| {
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.add_draft_local_profile(window, cx);
+            panel
+                .settings_inputs
+                .profile_name
+                .update(cx, |input, cx| input.set_value("Workstation", window, cx));
+            panel.save_profile_catalog(Some(window), cx);
+            assert!(panel.settings_page.editing_profile_id.is_none());
+        });
+    });
+    let recorded = events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let last_saved = recorded
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AppShellEvent::SaveProfileCatalogRequested(req) => Some(&req.catalog),
+            _ => None,
+        })
+        .expect("Save profiles must emit SaveProfileCatalogRequested");
+    assert!(
+        last_saved
+            .profiles
+            .iter()
+            .any(|profile| profile.name == "Workstation")
+    );
+}
+
+#[gpui::test]
 fn core_registry_commands_emit_and_apply_results(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut shell = AppShell::new(Theme::dark(), window, cx);

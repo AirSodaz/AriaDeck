@@ -94,19 +94,35 @@ enum StreamSink<'a> {
     Channel(&'a tokio::sync::mpsc::Sender<Vec<u8>>),
 }
 
-async fn fetch_stream_with_sink<F>(
-    url: &str,
+struct StreamFetchRequest<'a> {
+    url: &'a str,
     size_rule: StreamSizeRule,
     timeout: Duration,
-    label: &str,
-    headers: &[(&str, &str)],
+    label: &'a str,
+    headers: &'a [(&'a str, &'a str)],
+    proxy: Option<&'a DownloadProxyConfig>,
+}
+
+async fn fetch_stream_with_sink<F>(
+    req: StreamFetchRequest<'_>,
     mut on_progress: Option<F>,
     mut sink: StreamSink<'_>,
 ) -> Result<(), String>
 where
     F: FnMut(u64, Option<u64>),
 {
-    let client = shared_http_client(label)?;
+    let StreamFetchRequest {
+        url,
+        size_rule,
+        timeout,
+        label,
+        headers,
+        proxy,
+    } = req;
+    let client = match proxy {
+        Some(cfg) => build_http_client(label, Some(cfg))?,
+        None => shared_http_client(label)?.clone(),
+    };
     let mut request = client.get(url).timeout(timeout);
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -194,37 +210,25 @@ where
 }
 
 async fn fetch_stream_bytes<F>(
-    url: &str,
-    size_rule: StreamSizeRule,
-    timeout: Duration,
-    label: &str,
-    headers: &[(&str, &str)],
+    req: StreamFetchRequest<'_>,
     on_progress: Option<F>,
 ) -> Result<Vec<u8>, String>
 where
     F: FnMut(u64, Option<u64>),
 {
     let mut bytes = Vec::new();
-    fetch_stream_with_sink(
-        url,
-        size_rule,
-        timeout,
-        label,
-        headers,
-        on_progress,
-        StreamSink::Vec(&mut bytes),
-    )
-    .await?;
+    fetch_stream_with_sink(req, on_progress, StreamSink::Vec(&mut bytes)).await?;
     Ok(bytes)
 }
 
 /// Stream chunks up to `max_bytes` into a bounded channel without buffering
 /// the entire payload in memory.
-pub(crate) async fn fetch_bounded_to_channel<F>(
+pub(crate) async fn fetch_bounded_to_channel_with_proxy<F>(
     url: &str,
     max_bytes: usize,
     timeout: Duration,
     label: &str,
+    proxy: Option<&DownloadProxyConfig>,
     on_progress: F,
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> Result<(), String>
@@ -232,13 +236,40 @@ where
     F: FnMut(u64, Option<u64>),
 {
     fetch_stream_with_sink(
-        url,
-        StreamSizeRule::Max(max_bytes),
-        timeout,
-        label,
-        &[],
+        StreamFetchRequest {
+            url,
+            size_rule: StreamSizeRule::Max(max_bytes),
+            timeout,
+            label,
+            headers: &[],
+            proxy,
+        },
         Some(on_progress),
         StreamSink::Channel(&tx),
+    )
+    .await
+}
+
+/// Fetch `url` into memory while enforcing a hard upper bound of `max_bytes`,
+/// optionally routing through the configured download proxy and TLS settings.
+pub(crate) async fn fetch_bounded_bytes_with_proxy(
+    url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    label: &str,
+    headers: &[(&str, &str)],
+    proxy: Option<&DownloadProxyConfig>,
+) -> Result<Vec<u8>, String> {
+    fetch_stream_bytes::<fn(u64, Option<u64>)>(
+        StreamFetchRequest {
+            url,
+            size_rule: StreamSizeRule::Max(max_bytes),
+            timeout,
+            label,
+            headers,
+            proxy,
+        },
+        None,
     )
     .await
 }
@@ -251,15 +282,7 @@ pub(crate) async fn fetch_bounded_bytes(
     label: &str,
     headers: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
-    fetch_stream_bytes::<fn(u64, Option<u64>)>(
-        url,
-        StreamSizeRule::Max(max_bytes),
-        timeout,
-        label,
-        headers,
-        None,
-    )
-    .await
+    fetch_bounded_bytes_with_proxy(url, max_bytes, timeout, label, headers, None).await
 }
 
 /// Fetch `url` into memory, rejecting early if the response exceeds or differs
@@ -271,11 +294,14 @@ pub(crate) async fn fetch_exact_bytes(
     label: &str,
 ) -> Result<Vec<u8>, String> {
     fetch_stream_bytes::<fn(u64, Option<u64>)>(
-        url,
-        StreamSizeRule::Exact(expected_bytes),
-        timeout,
-        label,
-        &[],
+        StreamFetchRequest {
+            url,
+            size_rule: StreamSizeRule::Exact(expected_bytes),
+            timeout,
+            label,
+            headers: &[],
+            proxy: None,
+        },
         None,
     )
     .await
@@ -292,14 +318,44 @@ pub(crate) struct UrlProbeResult {
     pub(crate) status_code: u16,
 }
 
-fn build_probe_client(proxy: Option<&DownloadProxyConfig>) -> Result<reqwest::Client, String> {
-    let Some(proxy) = proxy.filter(|cfg| cfg.mode != DownloadProxyMode::Disabled) else {
-        return shared_direct_http_client("probe").cloned();
+fn normalize_reqwest_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+pub(crate) fn build_http_client(
+    label: &str,
+    proxy: Option<&DownloadProxyConfig>,
+) -> Result<reqwest::Client, String> {
+    let Some(proxy) = proxy else {
+        return shared_direct_http_client(label).cloned();
     };
+    if proxy.mode == DownloadProxyMode::Disabled {
+        if proxy.check_certificate {
+            return shared_direct_http_client(label).cloned();
+        }
+        ensure_rustls_provider();
+        return reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .user_agent(USER_AGENT)
+            .danger_accept_invalid_certs(true)
+            .build()
+            .map_err(|error| format!("Could not initialize {label} HTTP client: {error}"));
+    }
+
     ensure_rustls_provider();
     let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(redirect_policy())
         .user_agent(USER_AGENT);
+    if !proxy.check_certificate {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     let no_proxy = (!proxy.no_proxy.is_empty())
         .then(|| reqwest::NoProxy::from_string(&proxy.no_proxy.join(",")))
@@ -319,31 +375,63 @@ fn build_probe_client(proxy: Option<&DownloadProxyConfig>) -> Result<reqwest::Cl
         req_proxy
     };
 
+    let effective_http = proxy
+        .http_proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            proxy
+                .all_proxy
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        });
+    let effective_https = proxy
+        .https_proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            proxy
+                .all_proxy
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        });
+
     let mut configured = false;
-    if let Some(all) = proxy.all_proxy.as_deref().filter(|v| !v.is_empty()) {
-        let p = reqwest::Proxy::all(all).map_err(|e| format!("Invalid proxy URL: {e}"))?;
-        builder = builder.proxy(apply_auth(p));
-        configured = true;
-    } else {
-        if let Some(http) = proxy.http_proxy.as_deref().filter(|v| !v.is_empty()) {
+    match (effective_http, effective_https) {
+        (Some(http), Some(https)) if http == https => {
+            let normalized = normalize_reqwest_proxy_url(http);
             let p =
-                reqwest::Proxy::http(http).map_err(|e| format!("Invalid HTTP proxy URL: {e}"))?;
+                reqwest::Proxy::all(&normalized).map_err(|e| format!("Invalid proxy URL: {e}"))?;
             builder = builder.proxy(apply_auth(p));
             configured = true;
         }
-        if let Some(https) = proxy.https_proxy.as_deref().filter(|v| !v.is_empty()) {
-            let p = reqwest::Proxy::https(https)
-                .map_err(|e| format!("Invalid HTTPS proxy URL: {e}"))?;
-            builder = builder.proxy(apply_auth(p));
-            configured = true;
+        (http, https) => {
+            if let Some(http) = http {
+                let normalized = normalize_reqwest_proxy_url(http);
+                let p = reqwest::Proxy::http(&normalized)
+                    .map_err(|e| format!("Invalid HTTP proxy URL: {e}"))?;
+                builder = builder.proxy(apply_auth(p));
+                configured = true;
+            }
+            if let Some(https) = https {
+                let normalized = normalize_reqwest_proxy_url(https);
+                let p = reqwest::Proxy::https(&normalized)
+                    .map_err(|e| format!("Invalid HTTPS proxy URL: {e}"))?;
+                builder = builder.proxy(apply_auth(p));
+                configured = true;
+            }
         }
     }
-    if !configured {
-        return shared_direct_http_client("probe").cloned();
+    if !configured && proxy.check_certificate {
+        return shared_direct_http_client(label).cloned();
     }
     builder
         .build()
-        .map_err(|error| format!("Could not initialize probe HTTP client: {error}"))
+        .map_err(|error| format!("Could not initialize {label} HTTP client: {error}"))
 }
 
 /// Probe an HTTP(S) URL with `HEAD` (falling back to `GET` + `Range: bytes=0-0`
@@ -363,7 +451,7 @@ pub(crate) async fn probe_download_url(
             parsed.scheme()
         ));
     }
-    let client = build_probe_client(proxy)?;
+    let client = build_http_client("probe", proxy)?;
     let send = |method: reqwest::Method, range_zero: bool| {
         let mut req = client.request(method, parsed.clone()).timeout(timeout);
         for (name, value) in headers {
@@ -708,5 +796,100 @@ mod tests {
         assert_eq!(res.status_code, 200);
         assert_eq!(res.file_name.as_deref(), Some("direct.bin"));
         assert_eq!(res.etag.as_deref(), Some("\"direct\""));
+    }
+
+    #[tokio::test]
+    async fn fetch_bounded_bytes_with_proxy_routes_bare_hostport_with_basic_auth_and_prefers_http_slot()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback proxy");
+        let addr = listener.local_addr().expect("proxy addr");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_server = std::sync::Arc::clone(&captured);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            *captured_server.lock().expect("lock") =
+                String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let proxy = DownloadProxyConfig {
+            mode: DownloadProxyMode::Manual,
+            // Simulate Windows registry dual layout where `all_proxy` is socks5 but `http_proxy` is HTTP.
+            all_proxy: Some("socks5://127.0.0.1:1".into()),
+            http_proxy: Some(format!("127.0.0.1:{}", addr.port())),
+            username: Some("alice".into()),
+            password: Some(secrecy::SecretString::from("s3cr3t")),
+            check_certificate: true,
+            ..DownloadProxyConfig::default()
+        };
+        let bytes = fetch_bounded_bytes_with_proxy(
+            "http://example.invalid/updater.json",
+            1024,
+            Duration::from_secs(5),
+            "ProxyTest",
+            &[("Accept", "application/json")],
+            Some(&proxy),
+        )
+        .await
+        .expect("fetch via manual proxy must succeed");
+        assert_eq!(bytes, b"via-proxy");
+
+        let req = captured.lock().expect("lock").clone();
+        assert!(
+            req.starts_with("GET http://example.invalid/updater.json HTTP/1.1"),
+            "proxy request must carry full target URL, got: {req}"
+        );
+        let expected_auth = format!(
+            "proxy-authorization: Basic {}",
+            data_encoding::BASE64.encode(b"alice:s3cr3t")
+        );
+        assert!(
+            req.to_ascii_lowercase()
+                .contains(&expected_auth.to_ascii_lowercase()),
+            "proxy request must include Basic Proxy-Authorization header, got: {req}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_bounded_bytes_with_proxy_respects_no_proxy_bypass() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind direct loopback");
+        let addr = listener.local_addr().expect("direct addr");
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndirect";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let proxy = DownloadProxyConfig {
+            mode: DownloadProxyMode::Manual,
+            all_proxy: Some("http://127.0.0.1:1".into()),
+            no_proxy: vec!["127.0.0.1".into()],
+            check_certificate: true,
+            ..DownloadProxyConfig::default()
+        };
+        let bytes = fetch_bounded_bytes_with_proxy(
+            &format!("http://{addr}/bypass"),
+            1024,
+            Duration::from_secs(5),
+            "BypassTest",
+            &[],
+            Some(&proxy),
+        )
+        .await
+        .expect("no_proxy host must bypass unreachable proxy");
+        assert_eq!(bytes, b"direct");
     }
 }

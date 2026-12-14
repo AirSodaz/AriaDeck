@@ -21,6 +21,7 @@ impl SettingsPanelView {
             self.profiles.clone(),
         ));
         self.open_profile_editor(id, window, cx);
+        self.settings_page.editing_profile_is_new = true;
         cx.emit(SettingsPanelEvent::Notice {
             message: self.t("notice-profile-draft-local-added"),
             is_error: false,
@@ -44,6 +45,7 @@ impl SettingsPanelView {
             self.profiles.clone(),
         ));
         self.open_profile_editor(id, window, cx);
+        self.settings_page.editing_profile_is_new = true;
         cx.emit(SettingsPanelEvent::Notice {
             message: self.t("notice-profile-draft-remote-added"),
             is_error: false,
@@ -69,7 +71,27 @@ impl SettingsPanelView {
             });
             return;
         };
+        if self.settings_page.editing_profile_is_new
+            && let Some(abandoned_id) = self.settings_page.editing_profile_id.as_deref()
+            && abandoned_id != profile_id
+            && abandoned_id.starts_with("draft-")
+        {
+            let abandoned_id = abandoned_id.to_owned();
+            let before = self.profiles.profiles.len();
+            self.profiles
+                .profiles
+                .retain(|entry| entry.profile_id != abandoned_id);
+            self.settings_page
+                .profile_secret_updates
+                .remove(&abandoned_id);
+            if self.profiles.profiles.len() != before {
+                cx.emit(SettingsPanelEvent::ProfileCatalogChanged(
+                    self.profiles.clone(),
+                ));
+            }
+        }
         self.settings_page.editing_profile_id = Some(profile.profile_id);
+        self.settings_page.editing_profile_is_new = false;
         self.settings_page.draft_profile_kind = profile.kind;
         self.settings_inputs.profile_name.update(cx, |input, cx| {
             input.set_value(profile.name, window, cx);
@@ -92,7 +114,25 @@ impl SettingsPanelView {
     }
 
     pub(crate) fn close_profile_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_page.editing_profile_id = None;
+        let cancelled_id = self.settings_page.editing_profile_id.take();
+        let was_new = std::mem::take(&mut self.settings_page.editing_profile_is_new);
+        if was_new
+            && let Some(profile_id) = cancelled_id
+            && profile_id.starts_with("draft-")
+        {
+            let before = self.profiles.profiles.len();
+            self.profiles
+                .profiles
+                .retain(|profile| profile.profile_id != profile_id);
+            self.settings_page
+                .profile_secret_updates
+                .remove(&profile_id);
+            if self.profiles.profiles.len() != before {
+                cx.emit(SettingsPanelEvent::ProfileCatalogChanged(
+                    self.profiles.clone(),
+                ));
+            }
+        }
         self.settings_page.clear_profile_rpc_secret = false;
         self.settings_inputs.profile_secret.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
@@ -101,12 +141,20 @@ impl SettingsPanelView {
     }
 
     pub(crate) fn apply_profile_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.apply_profile_editor_inner(Some(window), cx);
+    }
+
+    fn apply_profile_editor_inner(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(profile_id) = self.settings_page.editing_profile_id.clone() else {
             cx.emit(SettingsPanelEvent::Notice {
                 message: self.t("notice-profile-none-editing"),
                 is_error: true,
             });
-            return;
+            return false;
         };
         let name = self
             .settings_inputs
@@ -120,7 +168,7 @@ impl SettingsPanelView {
                 message: self.t("notice-profile-name-empty"),
                 is_error: true,
             });
-            return;
+            return false;
         }
         let kind = self.settings_page.draft_profile_kind;
         let executable = self
@@ -137,12 +185,15 @@ impl SettingsPanelView {
             .value()
             .trim()
             .to_owned();
-        if kind == ProfileKindView::RemoteRpc && endpoint.is_empty() {
+        if kind == ProfileKindView::RemoteRpc
+            && (endpoint.is_empty()
+                || ariadeck_domain::validate_rpc_endpoint_shape_str(&endpoint).is_err())
+        {
             cx.emit(SettingsPanelEvent::Notice {
                 message: self.t("notice-profile-remote-endpoint"),
                 is_error: true,
             });
-            return;
+            return false;
         }
         let Some(profile) = self
             .profiles
@@ -155,8 +206,9 @@ impl SettingsPanelView {
                 is_error: true,
             });
             self.settings_page.editing_profile_id = None;
+            self.settings_page.editing_profile_is_new = false;
             cx.notify();
-            return;
+            return false;
         };
         profile.name = name;
         profile.kind = kind;
@@ -208,18 +260,37 @@ impl SettingsPanelView {
                 .remove(&profile_id);
         }
         self.settings_page.editing_profile_id = None;
+        self.settings_page.editing_profile_is_new = false;
         self.settings_page.clear_profile_rpc_secret = false;
-        self.settings_inputs.profile_secret.update(cx, |input, cx| {
-            input.set_value(String::new(), window, cx);
-        });
-        cx.emit(SettingsPanelEvent::ProfileCatalogChanged(
-            self.profiles.clone(),
-        ));
-        cx.emit(SettingsPanelEvent::Notice {
-            message: self.t("notice-profile-draft-updated"),
-            is_error: false,
+        if let Some(window) = window {
+            self.settings_inputs.profile_secret.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+        }
+        let catalog = self.profiles.clone();
+        let secret_updates = self.settings_page.profile_secret_updates.clone();
+        cx.emit(SettingsPanelEvent::ProfileCatalogChanged(catalog.clone()));
+        cx.emit(SettingsPanelEvent::SaveProfileCatalog {
+            catalog,
+            secret_updates,
         });
         cx.notify();
+        true
+    }
+
+    pub(crate) fn save_profile_catalog(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_page.editing_profile_id.is_some() {
+            let _ = self.apply_profile_editor_inner(window, cx);
+            return;
+        }
+        cx.emit(SettingsPanelEvent::SaveProfileCatalog {
+            catalog: self.profiles.clone(),
+            secret_updates: self.settings_page.profile_secret_updates.clone(),
+        });
     }
 
     pub(crate) fn request_remove_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
@@ -287,6 +358,7 @@ impl SettingsPanelView {
             .remove(&profile_id);
         if self.settings_page.editing_profile_id.as_deref() == Some(profile_id.as_str()) {
             self.settings_page.editing_profile_id = None;
+            self.settings_page.editing_profile_is_new = false;
         }
         if self.profiles.active_profile_id == profile_id {
             self.profiles.active_profile_id = self
@@ -461,6 +533,7 @@ impl SettingsPanelView {
             }
         };
 
+        let is_unsaved_draft = profile_id.starts_with("draft-");
         let mut activate_button =
             KitButton::new(SharedString::from(format!("activate-profile-{profile_id}")))
                 .label(if is_active {
@@ -479,11 +552,11 @@ impl SettingsPanelView {
                         &[("name", FluentValue::from(profile.name.as_str()))],
                     )
                 })
-                .disabled(is_active)
+                .disabled(is_active || is_unsaved_draft)
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.emit(SettingsPanelEvent::SwitchProfile(switch_id.clone()));
                 }));
-        if !is_active {
+        if !is_active && !is_unsaved_draft {
             activate_button = activate_button.primary();
         }
 
@@ -770,11 +843,8 @@ impl SettingsPanelView {
                     .primary()
                     .label(self.t("settings-profile-save"))
                     .accessibility_label(self.t("settings-profile-save-aria"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.emit(SettingsPanelEvent::SaveProfileCatalog {
-                            catalog: this.profiles.clone(),
-                            secret_updates: this.settings_page.profile_secret_updates.clone(),
-                        });
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_profile_catalog(Some(window), cx);
                     })),
             )
     }

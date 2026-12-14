@@ -23,6 +23,10 @@ impl AppShell {
             self.show_notice(self.t("notice-profile-already-active"), false, cx);
             return;
         }
+        if profile_id.starts_with("draft-") {
+            self.show_notice(self.t("notice-profile-draft-updated"), true, cx);
+            return;
+        }
         if !self
             .profiles
             .profiles

@@ -414,6 +414,8 @@ pub(crate) struct SettingsPage {
     clear_proxy_password: bool,
     /// Profile id currently open in the inline editor (Settings → Profiles).
     editing_profile_id: Option<String>,
+    /// True while the open profile editor is editing a newly created unsaved draft.
+    editing_profile_is_new: bool,
     draft_profile_kind: ProfileKindView,
     /// Pending remote RPC secret mutations (keyed by draft profile_id).
     profile_secret_updates: std::collections::HashMap<String, ProfileRpcSecretUpdateView>,

@@ -402,6 +402,7 @@ impl SettingsPanelView {
             draft_tracker_auto_refresh: settings.tracker_list.auto_refresh,
             clear_proxy_password: false,
             editing_profile_id: None,
+            editing_profile_is_new: false,
             draft_profile_kind: ProfileKindView::LocalManaged,
             profile_secret_updates: HashMap::new(),
             pending_profile_delete: None,
@@ -799,7 +800,8 @@ impl SettingsPanelView {
             SettingsCategory::Transfers => self.submit_transfers(cx),
             SettingsCategory::Notifications => self.submit_notifications(cx),
             SettingsCategory::System => self.submit_platform(cx),
-            SettingsCategory::Profiles | SettingsCategory::Engine | SettingsCategory::About => {}
+            SettingsCategory::Profiles => self.save_profile_catalog(None, cx),
+            SettingsCategory::Engine | SettingsCategory::About => {}
         }
     }
 

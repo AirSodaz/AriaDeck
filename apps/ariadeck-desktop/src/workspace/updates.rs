@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+use ariadeck_application::DownloadProxyConfig;
+use ariadeck_domain::MirrorRewriteRule;
+use ariadeck_settings::{AppSettings, SystemProxyCredentialStore};
 use gpui::{Context, Window};
 use semver::Version;
 use serde::Deserialize;
@@ -234,48 +237,125 @@ fn validated_github_url(value: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UpdateNetworkConfig {
+    pub(crate) proxy: Option<DownloadProxyConfig>,
+    pub(crate) mirror_rules: Vec<MirrorRewriteRule>,
+}
+
+async fn resolve_update_network_config(settings: AppSettings) -> Result<UpdateNetworkConfig, String> {
+    let mirror_rules = settings.mirror_rules.rules.clone();
+    let proxy = tokio::task::spawn_blocking(move || {
+        let credential_store = SystemProxyCredentialStore::default();
+        super::settings_bridge::resolve_download_proxy_config_with_credentials(
+            &settings,
+            &credential_store,
+        )
+    })
+    .await
+    .map_err(|error| format!("Update network configuration task failed: {error}"))??;
+    Ok(UpdateNetworkConfig {
+        proxy: Some(proxy),
+        mirror_rules,
+    })
+}
+
+pub(crate) fn candidate_urls(original: &str, mirror_rules: &[MirrorRewriteRule]) -> Vec<String> {
+    let rewritten = ariadeck_domain::rewrite_uri_with_rules(original, mirror_rules);
+    if rewritten.was_rewritten() {
+        vec![rewritten.rewritten, rewritten.original]
+    } else {
+        vec![original.to_owned()]
+    }
+}
+
 pub(crate) async fn check_latest_release(
     current_version: &str,
     os: &str,
     arch: &str,
+    network: &UpdateNetworkConfig,
 ) -> Result<Option<UpdateOffer>, String> {
-    match fetch_manifest_bytes().await {
-        Ok(bytes) => {
-            let manifest: UpdaterManifest = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("Update manifest is invalid: {error}"))?;
-            parse_updater_manifest(current_version, os, arch, manifest)
-        }
+    match fetch_and_parse_manifest(network).await {
+        Ok(manifest) => parse_updater_manifest(current_version, os, arch, manifest),
         Err(manifest_err) => {
             tracing::info!(
                 %manifest_err,
-                "could not fetch updater manifest from CDN, falling back to GitHub releases API"
+                "could not fetch updater manifest, falling back to GitHub releases API"
             );
-            let bytes = fetch_release_api_bytes().await?;
-            let release: ReleaseInfo = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("Update metadata is invalid: {error}"))?;
+            let release = fetch_and_parse_release_api(network).await?;
             parse_github_release_offer(current_version, os, arch, release)
         }
     }
 }
 
-async fn fetch_manifest_bytes() -> Result<Vec<u8>, String> {
-    fetch_bounded(
+async fn fetch_and_parse_manifest(network: &UpdateNetworkConfig) -> Result<UpdaterManifest, String> {
+    fetch_and_validate_candidates(
         UPDATER_MANIFEST_URL,
         MAX_METADATA_BYTES,
         "Update manifest",
         &[("Accept", "application/json")],
+        network,
+        |bytes| {
+            serde_json::from_slice::<UpdaterManifest>(&bytes)
+                .map_err(|error| format!("Update manifest is invalid: {error}"))
+        },
     )
     .await
 }
 
-async fn fetch_release_api_bytes() -> Result<Vec<u8>, String> {
-    fetch_bounded(
+async fn fetch_and_parse_release_api(network: &UpdateNetworkConfig) -> Result<ReleaseInfo, String> {
+    fetch_and_validate_candidates(
         RELEASE_API,
         MAX_METADATA_BYTES,
         "Update metadata",
         &[("Accept", "application/vnd.github+json")],
+        network,
+        |bytes| {
+            serde_json::from_slice::<ReleaseInfo>(&bytes)
+                .map_err(|error| format!("Update metadata is invalid: {error}"))
+        },
     )
     .await
+}
+
+async fn fetch_and_validate_candidates<T, V>(
+    url: &str,
+    limit: usize,
+    label: &str,
+    headers: &[(&str, &str)],
+    network: &UpdateNetworkConfig,
+    mut validate: V,
+) -> Result<T, String>
+where
+    V: FnMut(Vec<u8>) -> Result<T, String>,
+{
+    let candidates = candidate_urls(url, &network.mirror_rules);
+    let mut last_error = None;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let fetched = super::http::fetch_bounded_bytes_with_proxy(
+            candidate,
+            limit,
+            REQUEST_TIMEOUT,
+            label,
+            headers,
+            network.proxy.as_ref(),
+        )
+        .await;
+        match fetched.and_then(&mut validate) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if idx + 1 < candidates.len() {
+                    tracing::warn!(
+                        %error,
+                        label,
+                        "mirrored update request failed; falling back to original GitHub URL"
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| format!("{label} download failed.")))
 }
 
 async fn fetch_bounded(
@@ -283,43 +363,24 @@ async fn fetch_bounded(
     limit: usize,
     label: &str,
     headers: &[(&str, &str)],
+    network: &UpdateNetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    super::http::fetch_bounded_bytes(url, limit, REQUEST_TIMEOUT, label, headers).await
+    fetch_and_validate_candidates(url, limit, label, headers, network, Ok).await
 }
 
-pub(crate) async fn download_verified_package_to_dir<F>(
-    offer: &UpdateOffer,
+async fn stream_download_and_verify_once<F>(
+    candidate_url: &str,
+    public_key: &str,
+    signature_bytes: Vec<u8>,
     update_dir: &Path,
-    os: &str,
-    arch: &str,
+    proxy: Option<&DownloadProxyConfig>,
     on_progress: F,
-) -> Result<PathBuf, String>
+) -> Result<(tempfile::NamedTempFile, String), String>
 where
     F: FnMut(u64, Option<u64>),
 {
-    let package_url = offer
-        .package_url
-        .as_deref()
-        .ok_or_else(|| "This release has no download package for your platform.".to_owned())?;
-    let public_key = UPDATE_PUBLIC_KEY
-        .ok_or_else(|| "This build has no trusted update signing key.".to_owned())?;
-
-    let signature_bytes = if let Some(sig_data) = &offer.signature_data {
-        sig_data.as_bytes().to_vec()
-    } else if let Some(sig_url) = &offer.signature_url {
-        fetch_bounded(sig_url, MAX_SIGNATURE_BYTES, "Package signature", &[]).await?
-    } else {
-        return Err("This release has no package signature.".to_owned());
-    };
-
-    // Fail fast on bad key/signature before streaming an installer payload.
-    let _ = decode_minisign_inputs(public_key, &signature_bytes)?;
-
     let update_dir_for_worker = update_dir.to_path_buf();
-    let version = offer.version.clone();
-    let os_owned = os.to_owned();
-    let arch_owned = arch.to_owned();
-
+    let public_key_owned = public_key.to_owned();
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let download_completed = Arc::new(AtomicBool::new(false));
     let completed_for_worker = Arc::clone(&download_completed);
@@ -327,7 +388,7 @@ where
     let verify_task = tokio::task::spawn_blocking(move || {
         prepare_update_dir(&update_dir_for_worker).map_err(StreamVerifyError::Other)?;
         stream_verify_to_tempfile_with_key(
-            public_key,
+            &public_key_owned,
             &signature_bytes,
             &update_dir_for_worker,
             rx,
@@ -336,11 +397,12 @@ where
     });
 
     let download_fut = async {
-        let outcome = super::http::fetch_bounded_to_channel(
-            package_url,
+        let outcome = super::http::fetch_bounded_to_channel_with_proxy(
+            candidate_url,
             MAX_INSTALLER_BYTES,
             Duration::from_secs(300),
             "Package",
+            proxy,
             on_progress,
             tx,
         )
@@ -354,21 +416,124 @@ where
     let (download_res, verify_res) = tokio::join!(download_fut, verify_task);
     let verify_res =
         verify_res.map_err(|error| format!("Update verification task failed: {error}"));
-    let (temp_file, actual_sha256_hex) = match (download_res, verify_res) {
-        (Ok(()), Ok(Ok(verified))) => verified,
+    match (download_res, verify_res) {
+        (Ok(()), Ok(Ok(verified))) => Ok(verified),
         (Err(download_err), Ok(Err(StreamVerifyError::Interrupted)) | Ok(Ok(_))) => {
-            return Err(download_err);
+            Err(download_err)
         }
-        (_, Ok(Err(error))) => return Err(error.into_message()),
-        (_, Err(join_err)) => return Err(join_err),
+        (_, Ok(Err(error))) => Err(error.into_message()),
+        (_, Err(join_err)) => Err(join_err),
+    }
+}
+
+async fn download_and_verify_candidates<F>(
+    package_url: &str,
+    public_key: &str,
+    signature_bytes: &[u8],
+    update_dir: &Path,
+    network: &UpdateNetworkConfig,
+    mut on_progress: F,
+) -> Result<(tempfile::NamedTempFile, String), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let candidates = candidate_urls(package_url, &network.mirror_rules);
+    let mut last_error = None;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        if idx > 0 {
+            on_progress(0, None);
+        }
+        match stream_download_and_verify_once(
+            candidate,
+            public_key,
+            signature_bytes.to_vec(),
+            update_dir,
+            network.proxy.as_ref(),
+            &mut on_progress,
+        )
+        .await
+        {
+            Ok(verified) => return Ok(verified),
+            Err(error) => {
+                if idx + 1 < candidates.len() {
+                    tracing::warn!(
+                        %error,
+                        "mirrored update package download or verification failed; falling back to original GitHub URL"
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Package download failed.".to_owned()))
+}
+
+pub(crate) async fn download_verified_package_to_dir<F>(
+    offer: &UpdateOffer,
+    update_dir: &Path,
+    os: &str,
+    arch: &str,
+    network: &UpdateNetworkConfig,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let package_url = offer
+        .package_url
+        .as_deref()
+        .ok_or_else(|| "This release has no download package for your platform.".to_owned())?;
+    let public_key = UPDATE_PUBLIC_KEY
+        .ok_or_else(|| "This build has no trusted update signing key.".to_owned())?;
+
+    let signature_bytes = if let Some(sig_data) = &offer.signature_data {
+        let bytes = sig_data.as_bytes().to_vec();
+        // Fail fast on bad key/signature before streaming an installer payload.
+        let _ = decode_minisign_inputs(public_key, &bytes)?;
+        bytes
+    } else if let Some(sig_url) = &offer.signature_url {
+        fetch_and_validate_candidates(
+            sig_url,
+            MAX_SIGNATURE_BYTES,
+            "Package signature",
+            &[],
+            network,
+            |bytes| {
+                let _ = decode_minisign_inputs(public_key, &bytes)?;
+                Ok(bytes)
+            },
+        )
+        .await?
+    } else {
+        return Err("This release has no package signature.".to_owned());
     };
+
+    let version = offer.version.clone();
+    let os_owned = os.to_owned();
+    let arch_owned = arch.to_owned();
+
+    let (temp_file, actual_sha256_hex) = download_and_verify_candidates(
+        package_url,
+        public_key,
+        &signature_bytes,
+        update_dir,
+        network,
+        on_progress,
+    )
+    .await?;
 
     if let Some(checksums_url) = &offer.checksums_url {
         let package_name = url::Url::parse(package_url)
             .ok()
             .and_then(|url| url.path_segments()?.next_back().map(str::to_owned));
-        let checksums_bytes =
-            fetch_bounded(checksums_url, MAX_CHECKSUM_BYTES, "Checksum file", &[]).await;
+        let checksums_bytes = fetch_bounded(
+            checksums_url,
+            MAX_CHECKSUM_BYTES,
+            "Checksum file",
+            &[],
+            network,
+        )
+        .await;
         match (package_name, checksums_bytes) {
             (Some(name), Ok(checksums_bytes)) => {
                 verify_sha256sum_hex(&checksums_bytes, &name, &actual_sha256_hex)?;
@@ -875,10 +1040,14 @@ impl DesktopRoot {
         let version = env!("CARGO_PKG_VERSION").to_owned();
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
+        let settings = self.settings.clone();
         let runtime = self.runtime.handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = match runtime
-                .spawn(async move { check_latest_release(&version, os, arch).await })
+                .spawn(async move {
+                    let network = resolve_update_network_config(settings).await?;
+                    check_latest_release(&version, os, arch, &network).await
+                })
                 .await
             {
                 Ok(result) => result,
@@ -953,6 +1122,7 @@ impl DesktopRoot {
         let version = offer.version.clone();
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
+        let settings = self.settings.clone();
         let runtime = self.runtime.handle().clone();
         // Stage verified update packages inside the user-private app data
         // directory rather than world-writable `/tmp`.
@@ -962,11 +1132,13 @@ impl DesktopRoot {
                 tokio::sync::mpsc::unbounded_channel::<(u64, Option<u64>)>();
             let offer_clone = offer.clone();
             let download_task = runtime.spawn(async move {
+                let network = resolve_update_network_config(settings).await?;
                 download_verified_package_to_dir(
                     &offer_clone,
                     &update_dir,
                     os,
                     arch,
+                    &network,
                     move |downloaded, total| {
                         let _ = progress_tx.send((downloaded, total));
                     },
@@ -1401,5 +1573,220 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
             remaining,
             vec![std::ffi::OsString::from("AriaDeck_verified.bin")]
         );
+    }
+
+    #[test]
+    fn candidate_urls_applies_enabled_mirror_with_original_fallback() {
+        let original = "https://github.com/AirSodaz/AriaDeck/releases/latest/download/updater.json";
+        let disabled = vec![MirrorRewriteRule {
+            id: "r1".into(),
+            name: "GH Mirror".into(),
+            enabled: false,
+            match_kind: ariadeck_domain::MirrorMatchKind::Prefix,
+            pattern: "https://github.com/".into(),
+            replacement: "https://mirror.example/https://github.com/".into(),
+        }];
+        assert_eq!(candidate_urls(original, &disabled), vec![original]);
+
+        let enabled = vec![MirrorRewriteRule {
+            id: "r1".into(),
+            name: "GH Mirror".into(),
+            enabled: true,
+            match_kind: ariadeck_domain::MirrorMatchKind::Prefix,
+            pattern: "https://github.com/".into(),
+            replacement: "https://mirror.example/https://github.com/".into(),
+        }];
+        assert_eq!(
+            candidate_urls(original, &enabled),
+            vec![
+                "https://mirror.example/https://github.com/AirSodaz/AriaDeck/releases/latest/download/updater.json",
+                original,
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_download_proxy_config_loads_manual_credentials_and_preserves_check_certificate() {
+        use ariadeck_settings::{
+            DownloadProxyMode as SettingsProxyMode, ProxyCredentialRef, ProxyCredentialStore as _,
+        };
+        use secrecy::ExposeSecret;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let creds = super::super::test_support::MemoryProxyCredentialStore::default();
+        let cred_ref = ProxyCredentialRef::new();
+        creds
+            .save(cred_ref, &secrecy::SecretString::from("pw123"))
+            .expect("save cred");
+
+        let mut settings = AppSettings::new(root.path().join("dl"));
+        settings.download_proxy.mode = SettingsProxyMode::Manual;
+        settings.download_proxy.all_proxy = Some("127.0.0.1:7890".into());
+        settings.download_proxy.username = Some("user".into());
+        settings.download_proxy.credential = Some(cred_ref);
+        settings.download_proxy.check_certificate = false;
+
+        let resolved = super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
+            &settings, &creds,
+        )
+        .expect("manual proxy resolution");
+        assert_eq!(
+            resolved.mode,
+            ariadeck_application::DownloadProxyMode::Manual
+        );
+        assert_eq!(resolved.all_proxy.as_deref(), Some("127.0.0.1:7890"));
+        assert_eq!(resolved.username.as_deref(), Some("user"));
+        assert_eq!(
+            resolved.password.as_ref().map(ExposeSecret::expose_secret),
+            Some("pw123")
+        );
+        assert!(!resolved.check_certificate);
+
+        // Missing credential in store must return a clear error in Manual mode.
+        creds.delete(cred_ref).expect("delete cred");
+        let err = super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
+            &settings, &creds,
+        )
+        .expect_err("missing saved proxy password must fail");
+        assert!(err.contains("missing from the system credential store"));
+
+        // Disabled mode ignores stale credential ref but preserves check_certificate.
+        settings.download_proxy.mode = SettingsProxyMode::Disabled;
+        let disabled = super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
+            &settings, &creds,
+        )
+        .expect("disabled proxy resolution");
+        assert_eq!(
+            disabled.mode,
+            ariadeck_application::DownloadProxyMode::Disabled
+        );
+        assert!(!disabled.check_certificate);
+    }
+
+    #[tokio::test]
+    async fn download_and_verify_candidates_uses_mirror_and_falls_back_on_tamper_or_http_error() {
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::TcpListener,
+        };
+
+        async fn serve_once(status: &'static str, body: &'static [u8]) -> (String, Arc<AtomicBool>) {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("addr");
+            let hit = Arc::new(AtomicBool::new(false));
+            let hit_server = Arc::clone(&hit);
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    hit_server.store(true, Ordering::Release);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                }
+            });
+            (format!("http://{addr}"), hit)
+        }
+
+        let public_key = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        let signature = br#"untrusted comment: signature from minisign secret key
+RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=
+trusted comment: timestamp:1555779966	file:test
+QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA=="#;
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Case 1: Mirror returns valid signed bytes; origin is not touched.
+        let (mirror_base, mirror_hit) = serve_once("200 OK", b"test").await;
+        let (origin_base, origin_hit) = serve_once("200 OK", b"test").await;
+        let network = UpdateNetworkConfig {
+            proxy: Some(DownloadProxyConfig::default()),
+            mirror_rules: vec![MirrorRewriteRule {
+                id: "m1".into(),
+                name: "Test Mirror".into(),
+                enabled: true,
+                match_kind: ariadeck_domain::MirrorMatchKind::Prefix,
+                pattern: format!("{origin_base}/"),
+                replacement: format!("{mirror_base}/"),
+            }],
+        };
+        let (temp, _) = download_and_verify_candidates(
+            &format!("{origin_base}/setup.exe"),
+            public_key,
+            signature,
+            dir.path(),
+            &network,
+            |_, _| {},
+        )
+        .await
+        .expect("mirror download should succeed");
+        assert_eq!(std::fs::read(temp.path()).expect("read"), b"test");
+        assert!(mirror_hit.load(Ordering::Acquire));
+        assert!(!origin_hit.load(Ordering::Acquire));
+
+        // Case 2: Mirror serves tampered payload failing Minisign -> falls back to origin.
+        let (bad_mirror_base, bad_mirror_hit) = serve_once("200 OK", b"tampered").await;
+        let (good_origin_base, good_origin_hit) = serve_once("200 OK", b"test").await;
+        let network = UpdateNetworkConfig {
+            proxy: Some(DownloadProxyConfig::default()),
+            mirror_rules: vec![MirrorRewriteRule {
+                id: "m2".into(),
+                name: "Tampered Mirror".into(),
+                enabled: true,
+                match_kind: ariadeck_domain::MirrorMatchKind::Prefix,
+                pattern: format!("{good_origin_base}/"),
+                replacement: format!("{bad_mirror_base}/"),
+            }],
+        };
+        let mut progress_events = Vec::new();
+        let (temp, _) = download_and_verify_candidates(
+            &format!("{good_origin_base}/setup.exe"),
+            public_key,
+            signature,
+            dir.path(),
+            &network,
+            |downloaded, total| progress_events.push((downloaded, total)),
+        )
+        .await
+        .expect("tampered mirror must fall back to verified origin");
+        assert_eq!(std::fs::read(temp.path()).expect("read"), b"test");
+        assert!(bad_mirror_hit.load(Ordering::Acquire));
+        assert!(good_origin_hit.load(Ordering::Acquire));
+        assert!(
+            progress_events.contains(&(0, None)),
+            "progress must reset before fallback attempt"
+        );
+
+        // Case 3: Mirror returns HTTP 502 -> falls back to origin.
+        let (err_mirror_base, err_mirror_hit) = serve_once("502 Bad Gateway", b"oops").await;
+        let (ok_origin_base, ok_origin_hit) = serve_once("200 OK", b"test").await;
+        let network = UpdateNetworkConfig {
+            proxy: Some(DownloadProxyConfig::default()),
+            mirror_rules: vec![MirrorRewriteRule {
+                id: "m3".into(),
+                name: "Broken Mirror".into(),
+                enabled: true,
+                match_kind: ariadeck_domain::MirrorMatchKind::Prefix,
+                pattern: format!("{ok_origin_base}/"),
+                replacement: format!("{err_mirror_base}/"),
+            }],
+        };
+        let (temp, _) = download_and_verify_candidates(
+            &format!("{ok_origin_base}/setup.exe"),
+            public_key,
+            signature,
+            dir.path(),
+            &network,
+            |_, _| {},
+        )
+        .await
+        .expect("HTTP error on mirror must fall back to origin");
+        assert_eq!(std::fs::read(temp.path()).expect("read"), b"test");
+        assert!(err_mirror_hit.load(Ordering::Acquire));
+        assert!(ok_origin_hit.load(Ordering::Acquire));
     }
 }

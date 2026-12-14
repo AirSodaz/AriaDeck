@@ -47,6 +47,15 @@ pub fn validate_rpc_endpoint_shape(endpoint: &Url) -> Result<(), RpcEndpointVali
     Ok(())
 }
 
+/// Parse and validate a raw RPC endpoint string against [`validate_rpc_endpoint_shape`].
+pub fn validate_rpc_endpoint_shape_str(endpoint: &str) -> Result<(), String> {
+    if endpoint.is_empty() || endpoint.trim() != endpoint {
+        return Err("RPC endpoint must be non-empty and must not have surrounding whitespace".into());
+    }
+    let parsed = Url::parse(endpoint).map_err(|error| error.to_string())?;
+    validate_rpc_endpoint_shape(&parsed).map_err(|error| error.to_string())
+}
+
 /// Validates endpoint shape plus the transport TLS policy for non-loopback hosts.
 pub fn validate_rpc_endpoint(
     endpoint: &Url,

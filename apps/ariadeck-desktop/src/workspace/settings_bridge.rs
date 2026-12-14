@@ -140,6 +140,27 @@ pub(crate) fn load_proxy_password(
         })
 }
 
+/// Resolve the effective [`DownloadProxyConfig`] for outbound HTTP requests,
+/// loading manual proxy credentials from the credential store when configured.
+pub(crate) fn resolve_download_proxy_config_with_credentials(
+    settings: &AppSettings,
+    credential_store: &dyn ProxyCredentialStore,
+) -> Result<DownloadProxyConfig, String> {
+    let password = if settings.download_proxy.mode == DownloadProxyMode::Manual {
+        let loaded = load_proxy_password(credential_store, settings)?;
+        if settings.download_proxy.credential.is_some() && loaded.is_none() {
+            return Err(
+                "The saved proxy password is missing from the system credential store. Re-save proxy settings or clear the saved password."
+                    .into(),
+            );
+        }
+        loaded
+    } else {
+        None
+    };
+    map_download_proxy_config(settings, password)
+}
+
 /// Best-effort proxy mapping used on rollback paths. Resolution failures fall back to
 /// clearing the engine proxy rather than aborting an already-partial recovery.
 pub(crate) fn map_download_proxy_config_or_clear(

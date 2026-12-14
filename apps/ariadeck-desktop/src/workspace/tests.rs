@@ -2266,6 +2266,7 @@ fn settings_worker_persists_requests_in_order_and_drains_on_close() {
             sync: None,
             credential_store: Arc::new(SystemProxyCredentialStore::new("AriaDeck test")),
             initial_active_profile_id: None,
+            initial_profile_catalog: None,
         },
     );
     let first = AppSettings {

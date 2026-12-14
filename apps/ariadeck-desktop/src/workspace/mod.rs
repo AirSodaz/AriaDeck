@@ -311,6 +311,7 @@ impl DesktopRoot {
                 sync: None,
                 credential_store: credential_store.clone(),
                 initial_active_profile_id: startup.profile_catalog.active().map(|p| p.profile_id),
+                initial_profile_catalog: Some(startup.profile_catalog.clone()),
             },
         );
         let (query_sender, query_receiver) = watch::channel(map_query(&initial_query));

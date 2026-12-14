@@ -110,6 +110,7 @@ pub(crate) struct PersistenceWorkerDeps {
     pub(crate) sync: Option<SyncHandle>,
     pub(crate) credential_store: Arc<dyn ProxyCredentialStore>,
     pub(crate) initial_active_profile_id: Option<ProfileId>,
+    pub(crate) initial_profile_catalog: Option<ProfileCatalog>,
 }
 
 pub(crate) fn spawn_persistence_worker(
@@ -124,6 +125,7 @@ pub(crate) fn spawn_persistence_worker(
     let (events, event_rx) = mpsc::unbounded_channel::<PersistenceEvent>();
     let task = runtime.spawn(async move {
         let mut active_profile_id = deps.initial_active_profile_id;
+        let mut current_catalog = deps.initial_profile_catalog;
         let mut sync = deps.sync;
         let mut destination_gateway = deps.destination_gateway;
         while let Some(command) = command_rx.recv().await {
@@ -174,29 +176,39 @@ pub(crate) fn spawn_persistence_worker(
                     let _ = events.send(PersistenceEvent::TrackerListRefreshed(outcome));
                 }
                 PersistenceCommand::SwitchProfile(request) => {
+                    let mut request = *request;
+                    if let Some(catalog) = current_catalog.clone() {
+                        request.current_catalog = catalog;
+                    }
                     let outcome = execute_profile_switch(
                         deps.settings_store.clone(),
                         deps.profile_store.clone(),
                         deps.profile_env_store.clone(),
-                        *request,
+                        request,
                     )
                     .await;
                     if outcome.result.is_ok() {
                         active_profile_id = Some(outcome.catalog.active_profile_id);
+                        current_catalog = Some(outcome.catalog.clone());
                     }
                     let _ = events.send(PersistenceEvent::ProfileSwitched(outcome));
                 }
                 PersistenceCommand::SaveProfileCatalog(job) => {
+                    let mut job = *job;
+                    if let Some(catalog) = current_catalog.clone() {
+                        job.previous_catalog = catalog;
+                    }
                     let outcome = execute_profile_catalog_save(
                         deps.profile_store.clone(),
                         deps.profile_env_store.clone(),
-                        *job,
+                        job,
                     )
                     .await;
                     if outcome.result.is_ok()
                         && let Some(catalog) = outcome.catalog.as_ref()
                     {
                         active_profile_id = Some(catalog.active_profile_id);
+                        current_catalog = Some(catalog.clone());
                     }
                     let _ = events.send(PersistenceEvent::ProfileCatalogSaved(outcome));
                 }
@@ -1201,5 +1213,120 @@ mod tests {
         );
         assert!(succeeded.result.is_ok(), "{:?}", succeeded.result);
         assert_eq!(history_store.count(doomed_id).expect("count after"), 0);
+    }
+
+    #[test]
+    fn persistence_worker_tracks_saved_profile_catalog_across_subsequent_switch() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let settings_store = JsonSettingsStore::new(root.path().join("settings.json"));
+        let profile_store = JsonProfileStore::new(root.path().join("profiles.json"));
+        let env_store = ProfileEnvironmentStore::new(root.path());
+        let settings = AppSettings::new(root.path().join("dl"));
+        settings_store.save(&settings).expect("seed settings");
+
+        let p1 = ProfileEntry::local_managed(
+            ProfileId::new(),
+            "Local 1",
+            std::path::PathBuf::from("aria2c"),
+            root.path().to_path_buf(),
+            root.path().join("dl-1"),
+        );
+        let p2 = ProfileEntry::local_managed(
+            ProfileId::new(),
+            "Local 2",
+            std::path::PathBuf::from("aria2c"),
+            root.path().to_path_buf(),
+            root.path().join("dl-2"),
+        );
+        let initial_catalog = ProfileCatalog {
+            schema_version: PROFILE_CATALOG_SCHEMA_VERSION,
+            active_profile_id: p1.profile_id,
+            profiles: vec![p1.clone()],
+        };
+        profile_store
+            .save_catalog(&initial_catalog)
+            .expect("seed profiles");
+        env_store
+            .save(
+                p1.profile_id.as_uuid(),
+                &ProfileEnvironment::from_settings(&settings),
+            )
+            .expect("seed env 1");
+
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime"),
+        );
+        let (tx, task, mut rx) = spawn_persistence_worker(
+            runtime.clone(),
+            PersistenceWorkerDeps {
+                settings_store: Some(settings_store),
+                profile_store: profile_store.clone(),
+                profile_env_store: env_store,
+                window_geometry_store: JsonWindowGeometryStore::new(root.path().join("window.json")),
+                destination_gateway: None,
+                sync: None,
+                credential_store: Arc::new(MemoryCredentialStore::default()),
+                initial_active_profile_id: Some(p1.profile_id),
+                initial_profile_catalog: Some(initial_catalog.clone()),
+            },
+        );
+
+        let expanded_catalog = ProfileCatalog {
+            schema_version: PROFILE_CATALOG_SCHEMA_VERSION,
+            active_profile_id: p1.profile_id,
+            profiles: vec![p1.clone(), p2.clone()],
+        };
+        tx.send(PersistenceCommand::SaveProfileCatalog(Box::new(
+            ProfileCatalogSaveJob {
+                request_id: RequestId::from_u64(1),
+                request_catalog: ProfileCatalogView::default(),
+                next_catalog: expanded_catalog,
+                secret_updates: HashMap::new(),
+                previous_catalog: initial_catalog.clone(),
+                current_settings: settings.clone(),
+            },
+        )))
+        .expect("send save catalog");
+        // Immediately queue a switch using the stale `initial_catalog` snapshot from the UI thread;
+        // the worker must substitute its authoritative catalog so `p2` is found and preserved.
+        tx.send(PersistenceCommand::SwitchProfile(Box::new(
+            ProfileSwitchRequest {
+                request_id: RequestId::from_u64(2),
+                profile_id: p2.profile_id,
+                profile_id_raw: p2.profile_id.to_string(),
+                current_catalog: initial_catalog,
+                current_settings: settings,
+            },
+        )))
+        .expect("send switch profile");
+        drop(tx);
+
+        let first = runtime.block_on(rx.recv()).expect("save event");
+        match first {
+            PersistenceEvent::ProfileCatalogSaved(res) => {
+                assert!(res.result.is_ok(), "save failed: {:?}", res.result);
+            }
+            _ => panic!("expected ProfileCatalogSaved"),
+        }
+        let second = runtime.block_on(rx.recv()).expect("switch event");
+        match second {
+            PersistenceEvent::ProfileSwitched(res) => {
+                assert!(res.result.is_ok(), "switch failed: {:?}", res.result);
+                assert_eq!(res.catalog.active_profile_id, p2.profile_id);
+                assert_eq!(res.catalog.profiles.len(), 2);
+            }
+            _ => panic!("expected ProfileSwitched"),
+        }
+        runtime.block_on(task).expect("worker exits cleanly");
+
+        let on_disk: ProfileCatalog = serde_json::from_slice(
+            &std::fs::read(root.path().join("profiles.json")).expect("read profiles.json"),
+        )
+        .expect("parse profiles.json");
+        assert_eq!(on_disk.active_profile_id, p2.profile_id);
+        assert_eq!(on_disk.profiles.len(), 2);
     }
 }
