@@ -111,7 +111,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 ## Apache-2.0 OR ISC OR MIT
 
 - hyper-rustls 0.27.10
-- rustls 0.23.48
+- rustls 0.23.49
 - rustls-native-certs 0.8.5
 - rustls-pemfile 2.2.0
 
@@ -339,7 +339,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - kqueue-sys 1.1.2
 - libm 0.2.16
 - libredox 0.1.25
-- libsqlite3-sys 0.40.0
+- libsqlite3-sys 0.41.0
 - loop9 0.1.5
 - lsp-types 0.97.0
 - malloc_buf 0.0.6
@@ -348,7 +348,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - maybe-rayon 0.1.1
 - memoffset 0.9.1
 - mime_guess 2.0.5
-- minisign-verify 0.3.0
+- minisign-verify 0.3.2
 - mio 1.2.5
 - new_debug_unreachable 1.0.6
 - nix 0.32.0
@@ -401,7 +401,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - redox_users 0.5.3
 - rgb 0.8.53
 - rsqlite-vfs 0.2.0
-- rusqlite 0.43.0
+- rusqlite 0.44.0
 - rust-embed 8.14.0
 - rust-embed-impl 8.14.0
 - rust-embed-utils 8.14.0
@@ -418,7 +418,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - slab 0.4.12
 - spin 0.10.1
 - spin 0.9.9
-- sqlite-wasm-rs 0.6.3
+- sqlite-wasm-rs 0.7.0
 - strict-num 0.1.1
 - strum 0.28.0
 - strum_macros 0.28.0
@@ -429,7 +429,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - taffy 0.16.1
 - tao-core-video-sys 0.2.0
 - tiff 0.11.3
-- tokio 1.54.1
+- tokio 1.54.2
 - tokio-macros 2.7.2
 - tokio-socks 0.5.3
 - tokio-tungstenite 0.30.0
@@ -443,7 +443,7 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - tracing-core 0.1.36
 - tracing-log 0.2.0
 - tracing-subscriber 0.3.23
-- trash 5.4.0
+- trash 5.4.2
 - try-lock 0.2.5
 - uds_windows 1.2.1
 - urlencoding 2.1.3
@@ -773,11 +773,11 @@ GPUI is Apache-2.0 (dependency of the desktop UI).
 - security-framework 3.7.0
 - security-framework-sys 2.17.0
 - semver 1.0.28
-- serde 1.0.229
+- serde 1.0.230
 - serde-saphyr 1.3.0
 - serde_bytes 0.11.19
-- serde_core 1.0.229
-- serde_derive 1.0.229
+- serde_core 1.0.230
+- serde_derive 1.0.230
 - serde_derive_internals 0.30.0
 - serde_json 1.0.157
 - serde_repr 0.1.21

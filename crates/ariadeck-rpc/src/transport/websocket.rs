@@ -541,6 +541,11 @@ mod tests {
         let certified = generate_simple_self_signed(vec!["localhost".into()])?;
         let certificate = certified.cert.der().clone();
         let private_key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        // rustls 0.23.49 deprecated the process-default `builder()` in favour of
+        // `builder_with_provider()`. The workspace stays on `ring` (see
+        // `apps/ariadeck-desktop/src/workspace/http.rs`), whose provider is itself
+        // deprecated for lacking post-quantum KX, so neither path is warning-free.
+        #[allow(deprecated)]
         let server_config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate], private_key.into())?;
