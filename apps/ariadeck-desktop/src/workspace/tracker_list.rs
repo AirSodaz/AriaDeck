@@ -1,8 +1,9 @@
 //! Tracker list network refresh (D1 / D-041).
 //!
 //! Fetch is explicit (Refresh now) or opt-in auto-refresh. Defaults never
-//! download on first run. TLS uses OS trust via reqwest rustls native roots.
-//! Refresh reads `settings.json` directly without touching the OS keyring.
+//! download on first run. Network requests use the shared
+//! [`super::http::OutboundNetworkConfig`] (proxy, TLS verification, and mirror
+//! rewrite rules with fallback to the original URL).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use tokio::sync::mpsc;
 
 use super::{
     engine_setup::default_download_dir,
-    http::fetch_bounded_bytes,
+    http::{OutboundNetworkConfig, fetch_bounded_with_network},
     persistence::{PersistenceCommand, TrackerRefreshCommit},
 };
 
@@ -38,16 +39,23 @@ pub(crate) struct TrackerListRefreshResult {
     pub(crate) auto: bool,
 }
 
-pub(crate) async fn fetch_tracker_list_body(url: &str) -> Result<String, String> {
-    let bytes = fetch_bounded_bytes(
+pub(crate) async fn fetch_tracker_list_body_with_network(
+    url: &str,
+    network: &OutboundNetworkConfig,
+) -> Result<String, String> {
+    fetch_bounded_with_network(
         url,
         MAX_TRACKER_LIST_BODY_BYTES,
         FETCH_TIMEOUT,
         "Tracker list",
         &[],
+        network,
+        |bytes| {
+            String::from_utf8(bytes)
+                .map_err(|_| "Tracker list response is not valid UTF-8.".to_owned())
+        },
     )
-    .await?;
-    String::from_utf8(bytes).map_err(|_| "Tracker list response is not valid UTF-8.".to_owned())
+    .await
 }
 
 pub(crate) fn refresh_tracker_list_settings(
@@ -160,7 +168,21 @@ async fn fetch_and_prepare_tracker_refresh(
         }));
     };
 
-    let body = match fetch_tracker_list_body(&url).await {
+    let network = match OutboundNetworkConfig::resolve_from_settings(settings.clone()).await {
+        Ok(network) => network,
+        Err(error) => {
+            let tracker_count = parse_tracker_list(&settings.tracker_list.list_text).len();
+            return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
+                request_id: request.request_id,
+                settings: Some(settings),
+                tracker_count,
+                result: Err(error),
+                auto: request.auto,
+            }));
+        }
+    };
+
+    let body = match fetch_tracker_list_body_with_network(&url, &network).await {
         Ok(body) => body,
         Err(error) => {
             let tracker_count = parse_tracker_list(&settings.tracker_list.list_text).len();
@@ -328,5 +350,71 @@ mod tests {
                 .expect("persistence channel must close immediately");
             assert!(closed.is_none(), "no commands should be queued");
         });
+    }
+
+    #[tokio::test]
+    async fn fetch_tracker_list_body_with_network_applies_mirror_fallback_and_proxy() {
+        use ariadeck_application::{DownloadProxyConfig, DownloadProxyMode};
+        use ariadeck_domain::{MirrorMatchKind, MirrorRewriteRule};
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::TcpListener,
+        };
+
+        async fn serve_once(status: &'static str, body: &'static str) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+            format!("http://{addr}")
+        }
+
+        // Broken mirror falls back to origin URL.
+        let mirror_base = serve_once("502 Bad Gateway", "bad").await;
+        let origin_base = serve_once("200 OK", "https://tracker.example/announce\n").await;
+        let network = OutboundNetworkConfig {
+            proxy: Some(DownloadProxyConfig::default()),
+            mirror_rules: vec![MirrorRewriteRule {
+                id: "m-tracker".into(),
+                name: "Tracker Mirror".into(),
+                enabled: true,
+                match_kind: MirrorMatchKind::Prefix,
+                pattern: format!("{origin_base}/"),
+                replacement: format!("{mirror_base}/"),
+            }],
+        };
+        let body =
+            fetch_tracker_list_body_with_network(&format!("{origin_base}/list.txt"), &network)
+                .await
+                .expect("broken mirror must fall back to origin");
+        assert_eq!(body.trim(), "https://tracker.example/announce");
+
+        // Manual proxy routes tracker fetch through proxy.
+        let proxy_base = serve_once("200 OK", "udp://proxy.tracker:80/announce\n").await;
+        let proxy_network = OutboundNetworkConfig {
+            proxy: Some(DownloadProxyConfig {
+                mode: DownloadProxyMode::Manual,
+                all_proxy: Some(proxy_base.trim_start_matches("http://").to_owned()),
+                check_certificate: true,
+                ..DownloadProxyConfig::default()
+            }),
+            mirror_rules: Vec::new(),
+        };
+        let proxied =
+            fetch_tracker_list_body_with_network("http://trackers.invalid/all.txt", &proxy_network)
+                .await
+                .expect("tracker fetch via manual proxy must succeed");
+        assert_eq!(proxied.trim(), "udp://proxy.tracker:80/announce");
     }
 }

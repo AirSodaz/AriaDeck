@@ -13,6 +13,8 @@ use std::{
 };
 
 use ariadeck_application::{DownloadProxyConfig, DownloadProxyMode};
+use ariadeck_domain::MirrorRewriteRule;
+use ariadeck_settings::{AppSettings, SystemProxyCredentialStore};
 use secrecy::ExposeSecret;
 
 pub(crate) const USER_AGENT: &str = concat!("AriaDeck/", env!("CARGO_PKG_VERSION"));
@@ -275,6 +277,7 @@ pub(crate) async fn fetch_bounded_bytes_with_proxy(
 }
 
 /// Fetch `url` into memory while enforcing a hard upper bound of `max_bytes`.
+#[cfg(test)]
 pub(crate) async fn fetch_bounded_bytes(
     url: &str,
     max_bytes: usize,
@@ -285,13 +288,103 @@ pub(crate) async fn fetch_bounded_bytes(
     fetch_bounded_bytes_with_proxy(url, max_bytes, timeout, label, headers, None).await
 }
 
-/// Fetch `url` into memory, rejecting early if the response exceeds or differs
-/// from `expected_bytes` even when `Content-Length` is omitted (chunked).
-pub(crate) async fn fetch_exact_bytes(
+/// Unified outbound HTTP network settings (download proxy, TLS verification,
+/// and URL mirror rewrite rules) shared by app updates, in-app aria2 core
+/// downloads, tracker list refreshes, and URL metadata probes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OutboundNetworkConfig {
+    pub(crate) proxy: Option<DownloadProxyConfig>,
+    pub(crate) mirror_rules: Vec<MirrorRewriteRule>,
+}
+
+impl OutboundNetworkConfig {
+    /// Resolve `AppSettings` into an [`OutboundNetworkConfig`], querying OS
+    /// system proxy settings and manual proxy credentials on a blocking thread.
+    pub(crate) async fn resolve_from_settings(settings: AppSettings) -> Result<Self, String> {
+        let mirror_rules = settings.mirror_rules.rules.clone();
+        let proxy = tokio::task::spawn_blocking(move || {
+            let credential_store = SystemProxyCredentialStore::default();
+            super::settings_bridge::resolve_download_proxy_config_with_credentials(
+                &settings,
+                &credential_store,
+            )
+        })
+        .await
+        .map_err(|error| format!("Network configuration task failed: {error}"))??;
+        Ok(Self {
+            proxy: Some(proxy),
+            mirror_rules,
+        })
+    }
+
+    /// Return candidate URLs for `original`: if an enabled mirror rewrite rule
+    /// matches, try the rewritten URL first and fall back to `original`.
+    pub(crate) fn candidate_urls(&self, original: &str) -> Vec<String> {
+        candidate_urls(original, &self.mirror_rules)
+    }
+}
+
+pub(crate) fn candidate_urls(original: &str, mirror_rules: &[MirrorRewriteRule]) -> Vec<String> {
+    let rewritten = ariadeck_domain::rewrite_uri_with_rules(original, mirror_rules);
+    if rewritten.was_rewritten() {
+        vec![rewritten.rewritten, rewritten.original]
+    } else {
+        vec![original.to_owned()]
+    }
+}
+
+/// Fetch `url` into memory while enforcing a hard upper bound of `max_bytes`,
+/// routing through `network` (proxy + mirror rewrite rules with fallback to the
+/// original URL on network or validation failure).
+pub(crate) async fn fetch_bounded_with_network<T, V>(
+    url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    label: &str,
+    headers: &[(&str, &str)],
+    network: &OutboundNetworkConfig,
+    mut validate: V,
+) -> Result<T, String>
+where
+    V: FnMut(Vec<u8>) -> Result<T, String>,
+{
+    let candidates = network.candidate_urls(url);
+    let mut last_error = None;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let fetched = fetch_bounded_bytes_with_proxy(
+            candidate,
+            max_bytes,
+            timeout,
+            label,
+            headers,
+            network.proxy.as_ref(),
+        )
+        .await;
+        match fetched.and_then(&mut validate) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if idx + 1 < candidates.len() {
+                    tracing::warn!(
+                        %error,
+                        label,
+                        "mirrored request failed; falling back to original URL"
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| format!("{label} download failed.")))
+}
+
+/// Fetch `url` into memory with an exact expected byte length, optionally
+/// routing through the configured download proxy and TLS settings.
+pub(crate) async fn fetch_exact_bytes_with_proxy(
     url: &str,
     expected_bytes: u64,
     timeout: Duration,
     label: &str,
+    proxy: Option<&DownloadProxyConfig>,
 ) -> Result<Vec<u8>, String> {
     fetch_stream_bytes::<fn(u64, Option<u64>)>(
         StreamFetchRequest {
@@ -300,11 +393,69 @@ pub(crate) async fn fetch_exact_bytes(
             timeout,
             label,
             headers: &[],
-            proxy: None,
+            proxy,
         },
         None,
     )
     .await
+}
+
+/// Fetch `url` into memory with an exact expected byte length and validation
+/// callback (e.g. pinned SHA-256 verification), routing through `network`
+/// (proxy + mirror rewrite rules with automatic fallback to the original URL on
+/// network, size, or validation failure).
+pub(crate) async fn fetch_exact_with_network<V>(
+    url: &str,
+    expected_bytes: u64,
+    timeout: Duration,
+    label: &str,
+    network: &OutboundNetworkConfig,
+    mut validate: V,
+) -> Result<Vec<u8>, String>
+where
+    V: FnMut(&[u8]) -> Result<(), String>,
+{
+    let candidates = network.candidate_urls(url);
+    let mut last_error = None;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let fetched = fetch_exact_bytes_with_proxy(
+            candidate,
+            expected_bytes,
+            timeout,
+            label,
+            network.proxy.as_ref(),
+        )
+        .await;
+        match fetched.and_then(|bytes| {
+            validate(&bytes)?;
+            Ok(bytes)
+        }) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                if idx + 1 < candidates.len() {
+                    tracing::warn!(
+                        %error,
+                        label,
+                        "mirrored exact download or verification failed; falling back to original URL"
+                    );
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| format!("{label} download failed.")))
+}
+
+/// Fetch `url` into memory, rejecting early if the response exceeds or differs
+/// from `expected_bytes` even when `Content-Length` is omitted (chunked).
+#[cfg(test)]
+pub(crate) async fn fetch_exact_bytes(
+    url: &str,
+    expected_bytes: u64,
+    timeout: Duration,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    fetch_exact_bytes_with_proxy(url, expected_bytes, timeout, label, None).await
 }
 
 /// Metadata resolved by a lightweight pre-add / relink HTTP probe.

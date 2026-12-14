@@ -40,11 +40,14 @@ use super::{
 /// Serialized persistence commands handled off the GPUI UI thread.
 pub(crate) enum PersistenceCommand {
     /// Attach the live sync handle and local destination gateway once async
-    /// engine bootstrap completes after window creation.
+    /// engine bootstrap completes after window creation or live reconnect.
     AttachEngine {
         sync: SyncHandle,
         destination_gateway: Option<Arc<dyn DownloadDestinationGateway>>,
     },
+    /// Detach the current sync handle and local destination gateway while
+    /// tearing down and reconnecting to an updated or switched profile.
+    DetachEngine,
     SaveSettings(Box<SettingsPersistenceRequest>),
     CommitTrackerRefresh(TrackerRefreshCommit),
     SwitchProfile(Box<ProfileSwitchRequest>),
@@ -89,6 +92,7 @@ pub(crate) struct ProfileCatalogSaveResult {
     pub(crate) request_id: RequestId,
     pub(crate) request_catalog: ProfileCatalogView,
     pub(crate) catalog: Option<ProfileCatalog>,
+    pub(crate) active_secret_updated: bool,
     pub(crate) result: Result<(), String>,
 }
 
@@ -136,6 +140,10 @@ pub(crate) fn spawn_persistence_worker(
                 } => {
                     sync = Some(attached_sync);
                     destination_gateway = attached_gateway;
+                }
+                PersistenceCommand::DetachEngine => {
+                    sync = None;
+                    destination_gateway = None;
                 }
                 PersistenceCommand::SaveSettings(request) => {
                     let request = *request;
@@ -795,6 +803,10 @@ fn execute_profile_catalog_save_blocking(
     secret_store: &dyn ProxyCredentialStore,
     job: ProfileCatalogSaveJob,
 ) -> ProfileCatalogSaveResult {
+    let active_secret_updated = job
+        .secret_updates
+        .get(&job.next_catalog.active_profile_id)
+        .is_some_and(|update| !matches!(update, ProfileRpcSecretUpdateView::Unchanged));
     let backups = capture_profile_secret_backups(
         secret_store,
         &job.next_catalog,
@@ -812,6 +824,7 @@ fn execute_profile_catalog_save_blocking(
             request_id: job.request_id,
             request_catalog: job.request_catalog,
             catalog: None,
+            active_secret_updated: false,
             result: Err(error),
         };
     }
@@ -821,6 +834,7 @@ fn execute_profile_catalog_save_blocking(
             request_id: job.request_id,
             request_catalog: job.request_catalog,
             catalog: None,
+            active_secret_updated: false,
             result: Err(format!("Failed to save profiles: {error}")),
         };
     }
@@ -852,6 +866,7 @@ fn execute_profile_catalog_save_blocking(
         request_id: job.request_id,
         request_catalog: job.request_catalog,
         catalog: Some(job.next_catalog),
+        active_secret_updated,
         result: Ok(()),
     }
 }
@@ -880,6 +895,7 @@ async fn execute_profile_catalog_save(
             request_id,
             request_catalog,
             catalog: None,
+            active_secret_updated: false,
             result: Err(format!("Profile catalog save worker failed: {error}")),
         },
     }
@@ -1330,5 +1346,62 @@ mod tests {
         .expect("parse profiles.json");
         assert_eq!(on_disk.active_profile_id, p2.profile_id);
         assert_eq!(on_disk.profiles.len(), 2);
+    }
+
+    #[test]
+    fn active_profile_requires_reconnect_detects_connection_and_secret_changes_only() {
+        use super::super::settings_bridge::active_profile_requires_reconnect;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let p1 = ProfileEntry::remote_rpc(
+            ProfileId::new(),
+            "Remote A",
+            "wss://a.example:6800/jsonrpc",
+            root.path().join("dl-a"),
+            None,
+        )
+        .expect("remote profile");
+        let p2 = ProfileEntry::local_managed(
+            ProfileId::new(),
+            "Local B",
+            std::path::PathBuf::from("aria2c"),
+            root.path().to_path_buf(),
+            root.path().join("dl-b"),
+        );
+        let base = ProfileCatalog {
+            schema_version: PROFILE_CATALOG_SCHEMA_VERSION,
+            active_profile_id: p1.profile_id,
+            profiles: vec![p1.clone(), p2.clone()],
+        };
+
+        // Rename-only on active profile and edits on inactive profile do not force reconnect.
+        let mut renamed = base.clone();
+        renamed.profiles[0].name = "Remote A Renamed".into();
+        renamed.profiles[1].executable = Some(std::path::PathBuf::from("custom-aria2c"));
+        assert!(!active_profile_requires_reconnect(&base, &renamed, false));
+
+        // Updating active profile's RPC secret triggers reconnect even if catalog fields match.
+        assert!(active_profile_requires_reconnect(&base, &base, true));
+
+        // Changing active profile's endpoint triggers reconnect.
+        let mut endpoint_changed = base.clone();
+        endpoint_changed.profiles[0].endpoint = Some("wss://b.example:6800/jsonrpc".into());
+        assert!(active_profile_requires_reconnect(
+            &base,
+            &endpoint_changed,
+            false
+        ));
+
+        // Deleting active profile (active_profile_id switches to p2) triggers reconnect.
+        let deleted_active = ProfileCatalog {
+            schema_version: PROFILE_CATALOG_SCHEMA_VERSION,
+            active_profile_id: p2.profile_id,
+            profiles: vec![p2],
+        };
+        assert!(active_profile_requires_reconnect(
+            &base,
+            &deleted_active,
+            false
+        ));
     }
 }

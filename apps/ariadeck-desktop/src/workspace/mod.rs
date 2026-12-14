@@ -175,6 +175,12 @@ pub struct DesktopRoot {
     task_file_gateway: Option<Arc<dyn TaskFileGateway>>,
     local_engine: Option<LocalEngineSupervisor>,
     _child_process_job: Option<Arc<platform::ChildProcessJob>>,
+    child_spawn_hook: Option<ariadeck_engine::ChildSpawnHook>,
+    proxy_reapply_store: Option<JsonSettingsStore>,
+    credential_store: Arc<dyn ProxyCredentialStore>,
+    engine_generation: Arc<std::sync::atomic::AtomicU64>,
+    engine_lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+    engine_bridge_tasks: Vec<gpui::Task<()>>,
     runtime: Arc<Runtime>,
     shutdown_slot: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
     query_sender: watch::Sender<TaskListQuery>,
@@ -238,6 +244,9 @@ struct StartupConfiguration {
 }
 
 struct EngineBootstrapRequest {
+    generation: u64,
+    current_generation: Arc<std::sync::atomic::AtomicU64>,
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
     runtime: Arc<Runtime>,
     data_dir: PathBuf,
     settings: AppSettings,
@@ -245,6 +254,8 @@ struct EngineBootstrapRequest {
     proxy_reapply_store: Option<JsonSettingsStore>,
     credential_store: Arc<dyn ProxyCredentialStore>,
     child_spawn_hook: Option<ariadeck_engine::ChildSpawnHook>,
+    previous_sync: Option<SyncHandle>,
+    previous_local_engine: Option<LocalEngineSupervisor>,
     query_receiver: watch::Receiver<TaskListQuery>,
     startup_started: Instant,
 }
@@ -341,15 +352,22 @@ impl DesktopRoot {
             cx,
         );
 
+        let engine_generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let engine_lifecycle_lock = Arc::new(tokio::sync::Mutex::new(()));
         Self::spawn_engine_bootstrap(
             EngineBootstrapRequest {
+                generation: 1,
+                current_generation: Arc::clone(&engine_generation),
+                lifecycle_lock: Arc::clone(&engine_lifecycle_lock),
                 runtime: runtime.clone(),
                 data_dir: startup.data_dir.clone(),
                 settings: startup.settings.clone(),
                 profile_catalog: startup.profile_catalog.clone(),
-                proxy_reapply_store,
-                credential_store,
-                child_spawn_hook,
+                proxy_reapply_store: proxy_reapply_store.clone(),
+                credential_store: credential_store.clone(),
+                child_spawn_hook: child_spawn_hook.clone(),
+                previous_sync: None,
+                previous_local_engine: None,
                 query_receiver,
                 startup_started,
             },
@@ -369,6 +387,12 @@ impl DesktopRoot {
             task_file_gateway: None,
             local_engine: None,
             _child_process_job: child_process_job,
+            child_spawn_hook,
+            proxy_reapply_store,
+            credential_store,
+            engine_generation,
+            engine_lifecycle_lock,
+            engine_bridge_tasks: Vec::new(),
             runtime,
             shutdown_slot,
             query_sender,
@@ -795,12 +819,68 @@ impl DesktopRoot {
         }
     }
 
+    pub(crate) fn reconnect_active_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self
+            .engine_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .saturating_add(1);
+        // Cancel old snapshot / proxy-reapply / health bridges immediately so
+        // no stale updates from the previous engine race with the new session.
+        self.engine_bridge_tasks.clear();
+
+        let previous_sync = self.sync.take();
+        let previous_local_engine = self.local_engine.take();
+        self.download_destination_gateway = None;
+        self.task_file_gateway = None;
+        if let Some(sender) = self.persistence_sender.as_ref() {
+            let _ = sender.send(PersistenceCommand::DetachEngine);
+        }
+
+        let connecting_snapshot = WorkspaceSnapshot {
+            connection: ConnectionView::Connecting,
+            ..WorkspaceSnapshot::default()
+        };
+        self.workspace.update(cx, |shell, cx| {
+            shell.set_snapshot(connecting_snapshot, cx);
+            shell.set_engine_health(EngineHealthView::External, cx);
+        });
+
+        tracing::info!(
+            generation,
+            active_profile = %self.profile_catalog.active_profile_id,
+            "reconnecting engine for updated or switched active profile"
+        );
+        Self::spawn_engine_bootstrap(
+            EngineBootstrapRequest {
+                generation,
+                current_generation: Arc::clone(&self.engine_generation),
+                lifecycle_lock: Arc::clone(&self.engine_lifecycle_lock),
+                runtime: self.runtime.clone(),
+                data_dir: self.data_dir.clone(),
+                settings: self.settings.clone(),
+                profile_catalog: self.profile_catalog.clone(),
+                proxy_reapply_store: self.proxy_reapply_store.clone(),
+                credential_store: self.credential_store.clone(),
+                child_spawn_hook: self.child_spawn_hook.clone(),
+                previous_sync,
+                previous_local_engine,
+                query_receiver: self.query_sender.subscribe(),
+                startup_started: Instant::now(),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn spawn_engine_bootstrap(
         request: EngineBootstrapRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let EngineBootstrapRequest {
+            generation,
+            current_generation,
+            lifecycle_lock,
             runtime: bootstrap_runtime,
             data_dir: bootstrap_data_dir,
             settings: bootstrap_settings,
@@ -808,13 +888,32 @@ impl DesktopRoot {
             proxy_reapply_store,
             credential_store,
             child_spawn_hook,
+            previous_sync,
+            previous_local_engine,
             query_receiver,
             startup_started,
         } = request;
-        // Run heavy startup I/O (remote OS keychain lookup, local aria2c spawn,
-        // and SQLite history open) off the GPUI main thread so the first frame
-        // paints immediately in `Connecting` state.
+        // Run heavy startup/reconnect I/O (graceful shutdown of previous engine,
+        // remote OS keychain lookup, local aria2c spawn, and SQLite history open)
+        // off the GPUI main thread so the UI stays responsive in `Connecting` state.
         cx.spawn_in(window, async move |this, cx| {
+            let runtime_handle = bootstrap_runtime.handle().clone();
+            let _lifecycle_guard = lifecycle_lock.lock().await;
+            if previous_sync.is_some() || previous_local_engine.is_some() {
+                let _ = runtime_handle
+                    .spawn(shutdown_engine_handles(
+                        previous_sync,
+                        previous_local_engine,
+                    ))
+                    .await;
+            }
+            if current_generation.load(std::sync::atomic::Ordering::Acquire) != generation {
+                tracing::debug!(
+                    generation,
+                    "skipping superseded engine bootstrap before spawn"
+                );
+                return;
+            }
             let bootstrap_result = bootstrap_runtime
                 .spawn_blocking({
                     let runtime_for_sync = bootstrap_runtime.clone();
@@ -832,17 +931,39 @@ impl DesktopRoot {
                 .map_err(|error| format!("Engine startup worker failed: {error}"))
                 .and_then(|result| result);
 
-            this.update_in(cx, |this, _window, cx| {
-                this.attach_engine_bootstrap(
-                    bootstrap_result,
-                    proxy_reapply_store,
-                    credential_store,
-                    query_receiver,
-                    startup_started,
-                    cx,
-                );
-            })
-            .ok();
+            let mut pending_result = Some(bootstrap_result);
+            let _ = this.update_in(cx, |this, _window, cx| {
+                let latest_generation = this
+                    .engine_generation
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if latest_generation != generation {
+                    tracing::debug!(
+                        generation,
+                        current_generation = latest_generation,
+                        "discarding stale engine bootstrap result"
+                    );
+                    return;
+                }
+                if let Some(result) = pending_result.take() {
+                    this.attach_engine_bootstrap(
+                        result,
+                        proxy_reapply_store,
+                        credential_store,
+                        query_receiver,
+                        startup_started,
+                        cx,
+                    );
+                }
+            });
+
+            // If this bootstrap was superseded or the window closed while
+            // connecting, tear down the unused sync/process cleanly before
+            // releasing the lifecycle lock.
+            if let Some(Ok((stale_sync, stale_local, _))) = pending_result {
+                let _ = runtime_handle
+                    .spawn(shutdown_engine_handles(Some(stale_sync), stale_local))
+                    .await;
+            }
         })
         .detach();
     }
@@ -1026,23 +1147,25 @@ impl DesktopRoot {
                         destination_gateway: download_destination_gateway.clone(),
                     });
                 }
-                spawn_snapshot_bridge(
+                self.engine_bridge_tasks.clear();
+                self.engine_bridge_tasks.push(spawn_snapshot_bridge(
                     handle.clone(),
                     query_receiver,
                     task_file_gateway.is_some(),
                     cx,
-                );
+                ));
                 if let Some(store) = proxy_reapply_store {
-                    spawn_proxy_reapply_bridge(
+                    self.engine_bridge_tasks.push(spawn_proxy_reapply_bridge(
                         self.runtime.handle().clone(),
                         handle.clone(),
                         store,
                         credential_store,
                         cx,
-                    );
+                    ));
                 }
                 if let Some(health) = local_engine_health {
-                    spawn_local_engine_health_bridge(health, cx);
+                    self.engine_bridge_tasks
+                        .push(spawn_local_engine_health_bridge(health, cx));
                 }
 
                 self.sync = Some(handle);
@@ -2247,7 +2370,13 @@ impl DesktopRoot {
             });
             return;
         };
-        if sender.send(CoreDownloadRequest { request_id }).is_err() {
+        if sender
+            .send(CoreDownloadRequest {
+                request_id,
+                settings: self.settings.clone(),
+            })
+            .is_err()
+        {
             tracing::warn!("aria2 download worker is no longer accepting requests");
             self.workspace.update(cx, |workspace, cx| {
                 workspace.set_core_download_result(
@@ -2333,39 +2462,7 @@ impl Drop for DesktopRoot {
                     }
                 }
             }
-            if let Some(handle) = sync
-                && tokio::time::timeout(Duration::from_secs(2), handle.stop())
-                    .await
-                    .is_err()
-            {
-                tracing::warn!("sync coordinator did not stop within 2 seconds");
-            }
-            if let Some(mut process) = local_engine {
-                match tokio::time::timeout(
-                    Duration::from_secs(2),
-                    request_local_engine_shutdown(&process),
-                )
-                .await
-                {
-                    Ok(Ok(())) => process.mark_graceful_shutdown_requested(),
-                    Ok(Err(error)) => {
-                        tracing::debug!(%error, "local aria2 graceful shutdown request failed")
-                    }
-                    Err(_) => tracing::warn!("aria2 shutdown request exceeded 2 seconds"),
-                }
-                match tokio::task::spawn_blocking(move || {
-                    process.stop_monitoring();
-                    process.shutdown()
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "failed to stop the local aria2 process cleanly")
-                    }
-                    Err(error) => tracing::warn!(%error, "aria2 shutdown worker failed"),
-                }
-            }
+            shutdown_engine_handles(sync, local_engine).await;
             tracing::info!(
                 elapsed_ms = cleanup_started.elapsed().as_millis(),
                 "background shutdown cleanup complete"
@@ -2375,6 +2472,45 @@ impl Drop for DesktopRoot {
             .shutdown_slot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+    }
+}
+
+async fn shutdown_engine_handles(
+    sync: Option<SyncHandle>,
+    local_engine: Option<LocalEngineSupervisor>,
+) {
+    if let Some(handle) = sync
+        && tokio::time::timeout(Duration::from_secs(2), handle.stop())
+            .await
+            .is_err()
+    {
+        tracing::warn!("sync coordinator did not stop within 2 seconds");
+    }
+    if let Some(mut process) = local_engine {
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            request_local_engine_shutdown(&process),
+        )
+        .await
+        {
+            Ok(Ok(())) => process.mark_graceful_shutdown_requested(),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "local aria2 graceful shutdown request failed")
+            }
+            Err(_) => tracing::warn!("aria2 shutdown request exceeded 2 seconds"),
+        }
+        match tokio::task::spawn_blocking(move || {
+            process.stop_monitoring();
+            process.shutdown()
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "failed to stop the local aria2 process cleanly")
+            }
+            Err(error) => tracing::warn!(%error, "aria2 shutdown worker failed"),
+        }
     }
 }
 

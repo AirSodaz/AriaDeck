@@ -13,14 +13,15 @@ use std::{
 };
 
 use ariadeck_application::DownloadProxyConfig;
-use ariadeck_domain::MirrorRewriteRule;
-use ariadeck_settings::{AppSettings, SystemProxyCredentialStore};
 use gpui::{Context, Window};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::DesktopRoot;
+use super::{
+    DesktopRoot,
+    http::{OutboundNetworkConfig, fetch_bounded_with_network},
+};
 
 const UPDATER_MANIFEST_URL: &str =
     "https://github.com/AirSodaz/AriaDeck/releases/latest/download/updater.json";
@@ -237,45 +238,11 @@ fn validated_github_url(value: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct UpdateNetworkConfig {
-    pub(crate) proxy: Option<DownloadProxyConfig>,
-    pub(crate) mirror_rules: Vec<MirrorRewriteRule>,
-}
-
-async fn resolve_update_network_config(
-    settings: AppSettings,
-) -> Result<UpdateNetworkConfig, String> {
-    let mirror_rules = settings.mirror_rules.rules.clone();
-    let proxy = tokio::task::spawn_blocking(move || {
-        let credential_store = SystemProxyCredentialStore::default();
-        super::settings_bridge::resolve_download_proxy_config_with_credentials(
-            &settings,
-            &credential_store,
-        )
-    })
-    .await
-    .map_err(|error| format!("Update network configuration task failed: {error}"))??;
-    Ok(UpdateNetworkConfig {
-        proxy: Some(proxy),
-        mirror_rules,
-    })
-}
-
-pub(crate) fn candidate_urls(original: &str, mirror_rules: &[MirrorRewriteRule]) -> Vec<String> {
-    let rewritten = ariadeck_domain::rewrite_uri_with_rules(original, mirror_rules);
-    if rewritten.was_rewritten() {
-        vec![rewritten.rewritten, rewritten.original]
-    } else {
-        vec![original.to_owned()]
-    }
-}
-
 pub(crate) async fn check_latest_release(
     current_version: &str,
     os: &str,
     arch: &str,
-    network: &UpdateNetworkConfig,
+    network: &OutboundNetworkConfig,
 ) -> Result<Option<UpdateOffer>, String> {
     match fetch_and_parse_manifest(network).await {
         Ok(manifest) => parse_updater_manifest(current_version, os, arch, manifest),
@@ -291,11 +258,12 @@ pub(crate) async fn check_latest_release(
 }
 
 async fn fetch_and_parse_manifest(
-    network: &UpdateNetworkConfig,
+    network: &OutboundNetworkConfig,
 ) -> Result<UpdaterManifest, String> {
-    fetch_and_validate_candidates(
+    fetch_bounded_with_network(
         UPDATER_MANIFEST_URL,
         MAX_METADATA_BYTES,
+        REQUEST_TIMEOUT,
         "Update manifest",
         &[("Accept", "application/json")],
         network,
@@ -307,10 +275,13 @@ async fn fetch_and_parse_manifest(
     .await
 }
 
-async fn fetch_and_parse_release_api(network: &UpdateNetworkConfig) -> Result<ReleaseInfo, String> {
-    fetch_and_validate_candidates(
+async fn fetch_and_parse_release_api(
+    network: &OutboundNetworkConfig,
+) -> Result<ReleaseInfo, String> {
+    fetch_bounded_with_network(
         RELEASE_API,
         MAX_METADATA_BYTES,
+        REQUEST_TIMEOUT,
         "Update metadata",
         &[("Accept", "application/vnd.github+json")],
         network,
@@ -322,54 +293,14 @@ async fn fetch_and_parse_release_api(network: &UpdateNetworkConfig) -> Result<Re
     .await
 }
 
-async fn fetch_and_validate_candidates<T, V>(
-    url: &str,
-    limit: usize,
-    label: &str,
-    headers: &[(&str, &str)],
-    network: &UpdateNetworkConfig,
-    mut validate: V,
-) -> Result<T, String>
-where
-    V: FnMut(Vec<u8>) -> Result<T, String>,
-{
-    let candidates = candidate_urls(url, &network.mirror_rules);
-    let mut last_error = None;
-    for (idx, candidate) in candidates.iter().enumerate() {
-        let fetched = super::http::fetch_bounded_bytes_with_proxy(
-            candidate,
-            limit,
-            REQUEST_TIMEOUT,
-            label,
-            headers,
-            network.proxy.as_ref(),
-        )
-        .await;
-        match fetched.and_then(&mut validate) {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                if idx + 1 < candidates.len() {
-                    tracing::warn!(
-                        %error,
-                        label,
-                        "mirrored update request failed; falling back to original GitHub URL"
-                    );
-                }
-                last_error = Some(error);
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| format!("{label} download failed.")))
-}
-
 async fn fetch_bounded(
     url: &str,
     limit: usize,
     label: &str,
     headers: &[(&str, &str)],
-    network: &UpdateNetworkConfig,
+    network: &OutboundNetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    fetch_and_validate_candidates(url, limit, label, headers, network, Ok).await
+    fetch_bounded_with_network(url, limit, REQUEST_TIMEOUT, label, headers, network, Ok).await
 }
 
 async fn stream_download_and_verify_once<F>(
@@ -435,13 +366,13 @@ async fn download_and_verify_candidates<F>(
     public_key: &str,
     signature_bytes: &[u8],
     update_dir: &Path,
-    network: &UpdateNetworkConfig,
+    network: &OutboundNetworkConfig,
     mut on_progress: F,
 ) -> Result<(tempfile::NamedTempFile, String), String>
 where
     F: FnMut(u64, Option<u64>),
 {
-    let candidates = candidate_urls(package_url, &network.mirror_rules);
+    let candidates = network.candidate_urls(package_url);
     let mut last_error = None;
     for (idx, candidate) in candidates.iter().enumerate() {
         if idx > 0 {
@@ -477,7 +408,7 @@ pub(crate) async fn download_verified_package_to_dir<F>(
     update_dir: &Path,
     os: &str,
     arch: &str,
-    network: &UpdateNetworkConfig,
+    network: &OutboundNetworkConfig,
     on_progress: F,
 ) -> Result<PathBuf, String>
 where
@@ -496,9 +427,10 @@ where
         let _ = decode_minisign_inputs(public_key, &bytes)?;
         bytes
     } else if let Some(sig_url) = &offer.signature_url {
-        fetch_and_validate_candidates(
+        fetch_bounded_with_network(
             sig_url,
             MAX_SIGNATURE_BYTES,
+            REQUEST_TIMEOUT,
             "Package signature",
             &[],
             network,
@@ -1049,7 +981,7 @@ impl DesktopRoot {
         cx.spawn_in(window, async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
-                    let network = resolve_update_network_config(settings).await?;
+                    let network = OutboundNetworkConfig::resolve_from_settings(settings).await?;
                     check_latest_release(&version, os, arch, &network).await
                 })
                 .await
@@ -1136,7 +1068,7 @@ impl DesktopRoot {
                 tokio::sync::mpsc::unbounded_channel::<(u64, Option<u64>)>();
             let offer_clone = offer.clone();
             let download_task = runtime.spawn(async move {
-                let network = resolve_update_network_config(settings).await?;
+                let network = OutboundNetworkConfig::resolve_from_settings(settings).await?;
                 download_verified_package_to_dir(
                     &offer_clone,
                     &update_dir,
@@ -1581,6 +1513,8 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
 
     #[test]
     fn candidate_urls_applies_enabled_mirror_with_original_fallback() {
+        use ariadeck_domain::MirrorRewriteRule;
+
         let original = "https://github.com/AirSodaz/AriaDeck/releases/latest/download/updater.json";
         let disabled = vec![MirrorRewriteRule {
             id: "r1".into(),
@@ -1590,7 +1524,10 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
             pattern: "https://github.com/".into(),
             replacement: "https://mirror.example/https://github.com/".into(),
         }];
-        assert_eq!(candidate_urls(original, &disabled), vec![original]);
+        assert_eq!(
+            super::super::http::candidate_urls(original, &disabled),
+            vec![original]
+        );
 
         let enabled = vec![MirrorRewriteRule {
             id: "r1".into(),
@@ -1601,7 +1538,7 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
             replacement: "https://mirror.example/https://github.com/".into(),
         }];
         assert_eq!(
-            candidate_urls(original, &enabled),
+            super::super::http::candidate_urls(original, &enabled),
             vec![
                 "https://mirror.example/https://github.com/AirSodaz/AriaDeck/releases/latest/download/updater.json",
                 original,
@@ -1612,7 +1549,8 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
     #[test]
     fn resolve_download_proxy_config_loads_manual_credentials_and_preserves_check_certificate() {
         use ariadeck_settings::{
-            DownloadProxyMode as SettingsProxyMode, ProxyCredentialRef, ProxyCredentialStore as _,
+            AppSettings, DownloadProxyMode as SettingsProxyMode, ProxyCredentialRef,
+            ProxyCredentialStore as _,
         };
         use secrecy::ExposeSecret;
 
@@ -1712,9 +1650,9 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         // Case 1: Mirror returns valid signed bytes; origin is not touched.
         let (mirror_base, mirror_hit) = serve_once("200 OK", b"test").await;
         let (origin_base, origin_hit) = serve_once("200 OK", b"test").await;
-        let network = UpdateNetworkConfig {
+        let network = OutboundNetworkConfig {
             proxy: Some(DownloadProxyConfig::default()),
-            mirror_rules: vec![MirrorRewriteRule {
+            mirror_rules: vec![ariadeck_domain::MirrorRewriteRule {
                 id: "m1".into(),
                 name: "Test Mirror".into(),
                 enabled: true,
@@ -1740,9 +1678,9 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         // Case 2: Mirror serves tampered payload failing Minisign -> falls back to origin.
         let (bad_mirror_base, bad_mirror_hit) = serve_once("200 OK", b"tampered").await;
         let (good_origin_base, good_origin_hit) = serve_once("200 OK", b"test").await;
-        let network = UpdateNetworkConfig {
+        let network = OutboundNetworkConfig {
             proxy: Some(DownloadProxyConfig::default()),
-            mirror_rules: vec![MirrorRewriteRule {
+            mirror_rules: vec![ariadeck_domain::MirrorRewriteRule {
                 id: "m2".into(),
                 name: "Tampered Mirror".into(),
                 enabled: true,
@@ -1773,9 +1711,9 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         // Case 3: Mirror returns HTTP 502 -> falls back to origin.
         let (err_mirror_base, err_mirror_hit) = serve_once("502 Bad Gateway", b"oops").await;
         let (ok_origin_base, ok_origin_hit) = serve_once("200 OK", b"test").await;
-        let network = UpdateNetworkConfig {
+        let network = OutboundNetworkConfig {
             proxy: Some(DownloadProxyConfig::default()),
-            mirror_rules: vec![MirrorRewriteRule {
+            mirror_rules: vec![ariadeck_domain::MirrorRewriteRule {
                 id: "m3".into(),
                 name: "Broken Mirror".into(),
                 enabled: true,

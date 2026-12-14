@@ -18,7 +18,10 @@ use std::{
 };
 
 use ariadeck_engine::{CoreInstallationView, CoreStore};
+use ariadeck_settings::AppSettings;
 use tokio::sync::mpsc;
+
+use super::http::{OutboundNetworkConfig, fetch_exact_with_network};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// Hard ceiling on the extracted executable, independent of the catalog entry.
@@ -109,6 +112,7 @@ pub(crate) fn catalog_entry_for_host() -> Option<&'static CoreDownloadEntry> {
 #[derive(Clone, Debug)]
 pub(crate) struct CoreDownloadRequest {
     pub(crate) request_id: ariadeck_ui::RequestId,
+    pub(crate) settings: AppSettings,
 }
 
 #[derive(Debug)]
@@ -119,9 +123,22 @@ pub(crate) struct CoreDownloadResult {
     pub(crate) result: Result<(), String>,
 }
 
-/// Fetch the pinned archive, enforcing the declared size while streaming.
-async fn fetch_archive(entry: &CoreDownloadEntry) -> Result<Vec<u8>, String> {
-    super::http::fetch_exact_bytes(entry.url, entry.size_bytes, FETCH_TIMEOUT, "aria2").await
+/// Fetch and verify the pinned archive using the configured outbound network
+/// settings (proxy, TLS verification, and mirror rewrite rules with automatic
+/// fallback to the original GitHub URL on network, size, or digest mismatch).
+async fn fetch_verified_archive(
+    entry: &CoreDownloadEntry,
+    network: &OutboundNetworkConfig,
+) -> Result<Vec<u8>, String> {
+    fetch_exact_with_network(
+        entry.url,
+        entry.size_bytes,
+        FETCH_TIMEOUT,
+        "aria2",
+        network,
+        |bytes| verify_archive(entry, bytes),
+    )
+    .await
 }
 
 #[must_use]
@@ -237,7 +254,20 @@ pub(crate) async fn run_core_download(
         };
     };
 
-    let archive = match fetch_archive(entry).await {
+    let network = match OutboundNetworkConfig::resolve_from_settings(request.settings).await {
+        Ok(network) => network,
+        Err(error) => {
+            let registry = map_registry_blocking(core_store).await;
+            return CoreDownloadResult {
+                request_id: request.request_id,
+                registry,
+                installed: None,
+                result: Err(error),
+            };
+        }
+    };
+
+    let archive = match fetch_verified_archive(entry, &network).await {
         Ok(archive) => archive,
         Err(error) => {
             let registry = map_registry_blocking(core_store).await;
@@ -250,7 +280,7 @@ pub(crate) async fn run_core_download(
         }
     };
 
-    // Hashing, unzipping, copying and `--version` probing are all blocking.
+    // Unzipping, copying and `--version` probing are all blocking.
     let (installed, registry) = tokio::task::spawn_blocking(move || {
         let outcome = (|| -> Result<CoreInstallationView, String> {
             verify_archive(entry, &archive)?;
@@ -467,6 +497,7 @@ mod tests {
             core_store.clone(),
             CoreDownloadRequest {
                 request_id: ariadeck_ui::RequestId::from_u64(1),
+                settings: AppSettings::new(root.path().join("downloads")),
             },
         ));
         result.result.expect("verified download installs");
@@ -499,5 +530,101 @@ mod tests {
         let extracted = extract_member(&entry, &archive, staging.path()).expect("extract");
         assert_eq!(extracted, staging.path().join("aria2c"));
         assert!(!staging.path().join("nested").exists());
+    }
+
+    #[tokio::test]
+    async fn fetch_verified_archive_uses_mirror_and_falls_back_on_tamper_or_proxy() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        use ariadeck_application::{DownloadProxyConfig, DownloadProxyMode};
+        use ariadeck_domain::{MirrorMatchKind, MirrorRewriteRule};
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::TcpListener,
+        };
+
+        async fn serve_once(status: &'static str, body: Vec<u8>) -> (String, Arc<AtomicBool>) {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("addr");
+            let hit = Arc::new(AtomicBool::new(false));
+            let hit_server = Arc::clone(&hit);
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    hit_server.store(true, Ordering::Release);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                }
+            });
+            (format!("http://{addr}"), hit)
+        }
+
+        let valid_archive = zip_with("aria2/aria2c.exe", b"valid-aria2");
+        let tampered_archive = vec![b'X'; valid_archive.len()];
+        let sha256: &'static str = Box::leak(sha256_hex(&valid_archive).into_boxed_str());
+
+        // Case 1: Tampered mirror fails pinned SHA-256 -> automatically falls back to origin.
+        let (mirror_base, mirror_hit) = serve_once("200 OK", tampered_archive).await;
+        let (origin_base, origin_hit) = serve_once("200 OK", valid_archive.clone()).await;
+        let origin_url: &'static str =
+            Box::leak(format!("{origin_base}/aria2.zip").into_boxed_str());
+        let entry = CoreDownloadEntry {
+            target: "test-target",
+            version: "1.37.0",
+            url: origin_url,
+            size_bytes: valid_archive.len() as u64,
+            sha256,
+            archive_member: "aria2/aria2c.exe",
+            emulated: false,
+        };
+        let network = OutboundNetworkConfig {
+            proxy: Some(DownloadProxyConfig::default()),
+            mirror_rules: vec![MirrorRewriteRule {
+                id: "m-core".into(),
+                name: "Core Mirror".into(),
+                enabled: true,
+                match_kind: MirrorMatchKind::Prefix,
+                pattern: format!("{origin_base}/"),
+                replacement: format!("{mirror_base}/"),
+            }],
+        };
+        let downloaded = fetch_verified_archive(&entry, &network)
+            .await
+            .expect("tampered mirror must fall back to verified origin");
+        assert_eq!(downloaded, valid_archive);
+        assert!(mirror_hit.load(Ordering::Acquire));
+        assert!(origin_hit.load(Ordering::Acquire));
+
+        // Case 2: Manual proxy routes aria2 archive download through the configured proxy.
+        let (proxy_base, proxy_hit) = serve_once("200 OK", valid_archive.clone()).await;
+        let proxy_hostport = proxy_base.trim_start_matches("http://").to_owned();
+        let proxy_entry = CoreDownloadEntry {
+            url: "http://aria2-origin.invalid/aria2.zip",
+            ..entry
+        };
+        let proxy_network = OutboundNetworkConfig {
+            proxy: Some(DownloadProxyConfig {
+                mode: DownloadProxyMode::Manual,
+                all_proxy: Some(proxy_hostport),
+                check_certificate: true,
+                ..DownloadProxyConfig::default()
+            }),
+            mirror_rules: Vec::new(),
+        };
+        let via_proxy = fetch_verified_archive(&proxy_entry, &proxy_network)
+            .await
+            .expect("aria2 download via manual proxy must succeed");
+        assert_eq!(via_proxy, valid_archive);
+        assert!(proxy_hit.load(Ordering::Acquire));
     }
 }

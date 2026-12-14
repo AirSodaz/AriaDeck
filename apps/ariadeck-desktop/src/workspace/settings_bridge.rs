@@ -10,7 +10,7 @@ use ariadeck_application::{
 use ariadeck_domain::{
     ByteRate, ConnectionState, EnginePath, SpeedLimitConfig, TransferPolicyConfig,
 };
-use ariadeck_engine::LocalEngineHealthHandle;
+use ariadeck_engine::{LocalEngineHealthHandle, ProfileCatalog};
 use ariadeck_settings::{
     AppSettings, DownloadProxyMode, FileAllocationSetting, JsonSettingsStore, ProxyCredentialRef,
     ProxyCredentialStore, resolve_system_proxy,
@@ -331,6 +331,31 @@ pub(crate) fn deliver_tracker_list_refresh_result(
     });
 }
 
+/// Return true when saving `next` over `previous` alters the active profile's
+/// connection/runtime target (or updates its RPC secret) and therefore requires
+/// tearing down and reconnecting the active engine.
+pub(crate) fn active_profile_requires_reconnect(
+    previous: &ProfileCatalog,
+    next: &ProfileCatalog,
+    active_secret_updated: bool,
+) -> bool {
+    if previous.active_profile_id != next.active_profile_id || active_secret_updated {
+        return true;
+    }
+    match (previous.active(), next.active()) {
+        (Some(prev), Some(curr)) => {
+            prev.kind != curr.kind
+                || prev.endpoint != curr.endpoint
+                || prev.executable != curr.executable
+                || prev.data_dir != curr.data_dir
+                || prev.download_dir != curr.download_dir
+                || prev.secret_ref != curr.secret_ref
+        }
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 pub(crate) fn spawn_persistence_event_bridge(
     mut events: mpsc::UnboundedReceiver<super::persistence::PersistenceEvent>,
     window: &Window,
@@ -395,6 +420,7 @@ pub(crate) fn spawn_persistence_event_bridge(
                                         cx,
                                     );
                                 });
+                                this.reconnect_active_engine(window, cx);
                             }
                             Err(summary) => {
                                 this.workspace.update(cx, |shell, cx| {
@@ -420,9 +446,17 @@ pub(crate) fn spawn_persistence_event_bridge(
                     super::persistence::PersistenceEvent::ProfileCatalogSaved(result) => {
                         match result.result {
                             Ok(()) => {
-                                if let Some(catalog) = result.catalog {
+                                let should_reconnect = if let Some(catalog) = result.catalog {
+                                    let reconnect = active_profile_requires_reconnect(
+                                        &this.profile_catalog,
+                                        &catalog,
+                                        result.active_secret_updated,
+                                    );
                                     this.profile_catalog = catalog;
-                                }
+                                    reconnect
+                                } else {
+                                    result.active_secret_updated
+                                };
                                 let view = map_profile_catalog(&this.profile_catalog);
                                 this.workspace.update(cx, |shell, cx| {
                                     shell.set_save_profile_catalog_result(
@@ -435,6 +469,9 @@ pub(crate) fn spawn_persistence_event_bridge(
                                         cx,
                                     );
                                 });
+                                if should_reconnect {
+                                    this.reconnect_active_engine(window, cx);
+                                }
                             }
                             Err(summary) => {
                                 this.workspace.update(cx, |shell, cx| {
@@ -541,7 +578,7 @@ pub(crate) fn spawn_proxy_reapply_bridge(
     store: JsonSettingsStore,
     credential_store: Arc<dyn ProxyCredentialStore>,
     cx: &mut Context<DesktopRoot>,
-) {
+) -> gpui::Task<()> {
     let mut events = handle.subscribe();
     cx.spawn(async move |this, cx| {
         let mut attempted_session = None;
@@ -635,7 +672,6 @@ pub(crate) fn spawn_proxy_reapply_bridge(
             }
         }
     })
-    .detach();
 }
 
 pub(crate) fn spawn_proxy_settings_load(
@@ -663,7 +699,7 @@ pub(crate) fn spawn_proxy_settings_load(
 pub(crate) fn spawn_local_engine_health_bridge(
     health_handle: LocalEngineHealthHandle,
     cx: &mut Context<DesktopRoot>,
-) {
+) -> gpui::Task<()> {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |this, cx| {
         let mut previous = None;
@@ -685,7 +721,6 @@ pub(crate) fn spawn_local_engine_health_bridge(
             executor.timer(Duration::from_millis(250)).await;
         }
     })
-    .detach();
 }
 
 pub(crate) fn spawn_snapshot_bridge(
@@ -693,7 +728,7 @@ pub(crate) fn spawn_snapshot_bridge(
     mut query_receiver: watch::Receiver<TaskListQuery>,
     local_path_actions_available: bool,
     cx: &mut Context<DesktopRoot>,
-) {
+) -> gpui::Task<()> {
     let mut events = handle.subscribe();
     cx.spawn(async move |this, cx| {
         loop {
@@ -728,5 +763,4 @@ pub(crate) fn spawn_snapshot_bridge(
             }
         }
     })
-    .detach();
 }

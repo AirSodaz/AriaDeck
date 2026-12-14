@@ -1832,18 +1832,14 @@ fn collect_probe_headers(referer: &str, user_agent: &str, headers: &str) -> Vec<
 pub(crate) async fn resolve_probe_proxy_config(
     settings: ariadeck_settings::AppSettings,
 ) -> Result<Option<DownloadProxyConfig>, String> {
-    match settings.download_proxy.mode {
-        ariadeck_settings::DownloadProxyMode::Disabled => Ok(None),
-        ariadeck_settings::DownloadProxyMode::Manual => {
-            super::settings_bridge::map_download_proxy_config(&settings, None).map(Some)
-        }
-        ariadeck_settings::DownloadProxyMode::System => tokio::task::spawn_blocking(move || {
-            super::settings_bridge::map_download_proxy_config(&settings, None)
-        })
-        .await
-        .map_err(|error| format!("System proxy lookup worker failed: {error}"))?
-        .map(Some),
+    if settings.download_proxy.mode == ariadeck_settings::DownloadProxyMode::Disabled
+        && settings.download_proxy.check_certificate
+    {
+        return Ok(None);
     }
+    super::http::OutboundNetworkConfig::resolve_from_settings(settings)
+        .await
+        .map(|network| network.proxy)
 }
 
 pub(crate) async fn execute_probe_download_url(
