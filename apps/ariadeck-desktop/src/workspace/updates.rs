@@ -243,7 +243,9 @@ pub(crate) struct UpdateNetworkConfig {
     pub(crate) mirror_rules: Vec<MirrorRewriteRule>,
 }
 
-async fn resolve_update_network_config(settings: AppSettings) -> Result<UpdateNetworkConfig, String> {
+async fn resolve_update_network_config(
+    settings: AppSettings,
+) -> Result<UpdateNetworkConfig, String> {
     let mirror_rules = settings.mirror_rules.rules.clone();
     let proxy = tokio::task::spawn_blocking(move || {
         let credential_store = SystemProxyCredentialStore::default();
@@ -288,7 +290,9 @@ pub(crate) async fn check_latest_release(
     }
 }
 
-async fn fetch_and_parse_manifest(network: &UpdateNetworkConfig) -> Result<UpdaterManifest, String> {
+async fn fetch_and_parse_manifest(
+    network: &UpdateNetworkConfig,
+) -> Result<UpdaterManifest, String> {
     fetch_and_validate_candidates(
         UPDATER_MANIFEST_URL,
         MAX_METADATA_BYTES,
@@ -1626,10 +1630,11 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         settings.download_proxy.credential = Some(cred_ref);
         settings.download_proxy.check_certificate = false;
 
-        let resolved = super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
-            &settings, &creds,
-        )
-        .expect("manual proxy resolution");
+        let resolved =
+            super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
+                &settings, &creds,
+            )
+            .expect("manual proxy resolution");
         assert_eq!(
             resolved.mode,
             ariadeck_application::DownloadProxyMode::Manual
@@ -1652,10 +1657,11 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
 
         // Disabled mode ignores stale credential ref but preserves check_certificate.
         settings.download_proxy.mode = SettingsProxyMode::Disabled;
-        let disabled = super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
-            &settings, &creds,
-        )
-        .expect("disabled proxy resolution");
+        let disabled =
+            super::super::settings_bridge::resolve_download_proxy_config_with_credentials(
+                &settings, &creds,
+            )
+            .expect("disabled proxy resolution");
         assert_eq!(
             disabled.mode,
             ariadeck_application::DownloadProxyMode::Disabled
@@ -1670,7 +1676,10 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
             net::TcpListener,
         };
 
-        async fn serve_once(status: &'static str, body: &'static [u8]) -> (String, Arc<AtomicBool>) {
+        async fn serve_once(
+            status: &'static str,
+            body: &'static [u8],
+        ) -> (String, Arc<AtomicBool>) {
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind loopback");

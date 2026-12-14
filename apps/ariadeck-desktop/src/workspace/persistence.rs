@@ -1265,7 +1265,9 @@ mod tests {
                 settings_store: Some(settings_store),
                 profile_store: profile_store.clone(),
                 profile_env_store: env_store,
-                window_geometry_store: JsonWindowGeometryStore::new(root.path().join("window.json")),
+                window_geometry_store: JsonWindowGeometryStore::new(
+                    root.path().join("window.json"),
+                ),
                 destination_gateway: None,
                 sync: None,
                 credential_store: Arc::new(MemoryCredentialStore::default()),

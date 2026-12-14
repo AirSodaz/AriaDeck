@@ -1189,8 +1189,7 @@ fn profile_editor_apply_saves_immediately_validates_remote_and_cancel_discards_n
             })
             .expect("Apply changes must immediately emit SaveProfileCatalogRequested");
         assert!(saved.profiles.iter().any(|profile| {
-            profile.name == "Seedbox"
-                && profile.endpoint == "wss://seedbox.example:6800/jsonrpc"
+            profile.name == "Seedbox" && profile.endpoint == "wss://seedbox.example:6800/jsonrpc"
         }));
     }
 
