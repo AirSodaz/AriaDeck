@@ -126,6 +126,8 @@ mod tests {
             crate::IconName::RefreshCw,
             crate::IconName::ScanSearch,
             crate::IconName::ArrowUpDown,
+            crate::IconName::ChevronLeft,
+            crate::IconName::ChevronRight,
             crate::IconName::ChevronUp,
             crate::IconName::ChevronDown,
             crate::IconName::ChevronsUp,

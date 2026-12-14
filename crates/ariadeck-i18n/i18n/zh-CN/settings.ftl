@@ -345,3 +345,5 @@ settings-search-clear = 清除设置搜索
 settings-search-empty = 未找到匹配的设置项。
 settings-anchors-title = 本页导航
 settings-anchors-aria = 跳转到当前页指定分区
+settings-anchors-hide = 隐藏本页导航
+settings-anchors-show = 显示本页导航

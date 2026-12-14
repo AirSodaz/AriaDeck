@@ -18,6 +18,12 @@ use search_index::{
     SettingsSectionId, SettingsSectionMeta, search_settings, sections_for_category,
 };
 
+const ANCHOR_RAIL_WIDTH: f32 = 164.0;
+const ANCHOR_TOGGLE_ZONE_WIDTH: f32 = 32.0;
+const ANCHOR_TOGGLE_ZONE_HEIGHT: f32 = 120.0;
+const ANCHOR_RAIL_ANIM_MS: u64 = 200;
+const ANCHOR_TOGGLE_FADE_MS: u64 = 120;
+
 pub(super) enum SettingsPanelEvent {
     Close,
     SelectColorScheme(ColorSchemeView),
@@ -75,6 +81,11 @@ pub(crate) struct SettingsPanelView {
     anchor_scroll_pending: bool,
     highlight_generation: u64,
     pub(crate) settings_scroll: ScrollHandle,
+    pub(crate) anchor_rail_hidden: bool,
+    pub(crate) anchor_toggle_hovered: bool,
+    anchor_rail_progress: gpui_kit::base::motion::TransitionState<f32>,
+    anchor_toggle_opacity: gpui_kit::base::motion::TransitionState<f32>,
+    anchor_toggle_focus: FocusHandle,
     pub(crate) core_setup_panel: Entity<CoreSetupPanelView>,
     focus_handle: FocusHandle,
     nav_focus_handles: [FocusHandle; 8],
@@ -453,6 +464,11 @@ impl SettingsPanelView {
             anchor_scroll_pending: false,
             highlight_generation: 0,
             settings_scroll: ScrollHandle::new(),
+            anchor_rail_hidden: false,
+            anchor_toggle_hovered: false,
+            anchor_rail_progress: gpui_kit::base::motion::TransitionState::default(),
+            anchor_toggle_opacity: gpui_kit::base::motion::TransitionState::default(),
+            anchor_toggle_focus: cx.focus_handle(),
             core_setup_panel,
             focus_handle: cx.focus_handle(),
             nav_focus_handles: std::array::from_fn(|_| cx.focus_handle()),
@@ -764,6 +780,12 @@ impl SettingsPanelView {
         self.anchor_override_settled = None;
         self.anchor_scroll_pending = true;
         self.highlighted_section = None;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_anchor_rail(&mut self, cx: &mut Context<Self>) {
+        self.anchor_rail_hidden = !self.anchor_rail_hidden;
+        self.anchor_toggle_hovered = false;
         cx.notify();
     }
 
@@ -1244,12 +1266,16 @@ impl SettingsPanelView {
         let mut rail = div()
             .id("settings-anchor-rail")
             .debug_selector(|| "settings-anchor-rail".to_string())
-            .w(px(164.0))
-            .flex_none()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(px(ANCHOR_RAIL_WIDTH))
             .px_3()
             .py_6()
             .border_l_1()
             .border_color(colors.border)
+            .bg(colors.background)
             .flex()
             .flex_col()
             .gap_1()
@@ -1312,6 +1338,87 @@ impl SettingsPanelView {
             );
         }
         rail
+    }
+
+    fn render_anchor_rail_toggle(
+        &self,
+        rail_width: f32,
+        reduced_motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let is_hidden = self.anchor_rail_hidden;
+        let is_focused = self.anchor_toggle_focus.is_focused(window);
+        let toggle_target = if self.anchor_toggle_hovered || is_focused {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        let opacity_policy = gpui_kit::base::motion::Transition::new(if reduced_motion {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(ANCHOR_TOGGLE_FADE_MS)
+        })
+        .ease(modern_ease_out);
+        let toggle_opacity = self
+            .anchor_toggle_opacity
+            .sample(toggle_target, opacity_policy, window, cx)
+            .value
+            .clamp(0.0, 1.0);
+        let label = self.t(if is_hidden {
+            "settings-anchors-show"
+        } else {
+            "settings-anchors-hide"
+        });
+        let icon = if is_hidden {
+            IconName::ChevronLeft
+        } else {
+            IconName::ChevronRight
+        };
+        let right_offset = (rail_width - ANCHOR_TOGGLE_ZONE_WIDTH / 2.0).max(0.0);
+
+        div()
+            .id("settings-anchor-toggle-zone")
+            .debug_selector(|| "settings-anchor-toggle-zone".to_string())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .my_auto()
+            .right(px(right_offset))
+            .w(px(ANCHOR_TOGGLE_ZONE_WIDTH))
+            .h(px(ANCHOR_TOGGLE_ZONE_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if this.anchor_toggle_hovered != *hovered {
+                    this.anchor_toggle_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id("settings-anchor-toggle-wrap")
+                    .debug_selector(|| "settings-anchor-toggle".to_string())
+                    .opacity(toggle_opacity)
+                    .child(
+                        KitButton::new("settings-anchor-toggle")
+                            .xsmall()
+                            .compact()
+                            .rounded(px(12.0))
+                            .w(px(24.0))
+                            .h(px(36.0))
+                            .shadow_sm()
+                            .icon(gpui_kit::component::Icon::new(icon))
+                            .aria_expanded(!is_hidden)
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .track_focus(&self.anchor_toggle_focus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_anchor_rail(cx);
+                            })),
+                    ),
+            )
     }
 
     pub(crate) fn render_settings_footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1383,6 +1490,8 @@ impl SettingsPanelView {
         };
 
         div()
+            .id("settings-footer")
+            .debug_selector(|| "settings-footer".to_string())
             .flex_none()
             .border_t_1()
             .border_color(colors.border)
@@ -1392,24 +1501,9 @@ impl SettingsPanelView {
             .items_center()
             .px_6()
             .gap_3()
-            .child(
-                KitButton::new("footer-save")
-                    .primary()
-                    .label(self.t("button-save"))
-                    .accessibility_label(if saving {
-                        self.t("settings-save-saving")
-                    } else {
-                        self.t("settings-save")
-                    })
-                    .disabled(pending || !dirty)
-                    .loading(saving)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.submit_active_settings_category(cx);
-                    })),
-            )
-            .when_some(error, |footer, error| {
+            .child(div().flex_1().min_w_0().when_some(error, |slot, error| {
                 let message = self.te(&error);
-                footer.child(
+                slot.child(
                     div()
                         .id("settings-error")
                         .role(Role::Alert)
@@ -1426,7 +1520,27 @@ impl SettingsPanelView {
                         )
                         .child(message),
                 )
-            })
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "settings-footer-save".to_string())
+                    .flex_none()
+                    .child(
+                        KitButton::new("footer-save")
+                            .primary()
+                            .label(self.t("button-save"))
+                            .accessibility_label(if saving {
+                                self.t("settings-save-saving")
+                            } else {
+                                self.t("settings-save")
+                            })
+                            .disabled(pending || !dirty)
+                            .loading(saving)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.submit_active_settings_category(cx);
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -1491,18 +1605,57 @@ impl Render for SettingsPanelView {
             );
         }
 
-        let show_anchor_rail =
+        let anchor_rail_available =
             section_metas.len() >= 2 && f32::from(window.viewport_size().width) >= 1140.0;
+        let anchor_rail_slot = anchor_rail_available.then(|| {
+            let rail_target = if self.anchor_rail_hidden {
+                0.0_f32
+            } else {
+                1.0_f32
+            };
+            let rail_policy = gpui_kit::base::motion::Transition::new(if reduced_motion {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(ANCHOR_RAIL_ANIM_MS)
+            })
+            .ease(modern_ease_out);
+            let rail_progress = self
+                .anchor_rail_progress
+                .sample(rail_target, rail_policy, window, cx)
+                .value
+                .clamp(0.0, 1.0);
+            let rail_width = ANCHOR_RAIL_WIDTH * rail_progress;
+            let render_rail_content = !self.anchor_rail_hidden || rail_progress > 0.001;
+            let rail_shell = div()
+                .id("settings-anchor-rail-shell")
+                .debug_selector(|| "settings-anchor-rail-shell".to_string())
+                .w(px(rail_width))
+                .h_full()
+                .flex_none()
+                .overflow_hidden()
+                .relative()
+                .when(render_rail_content, |shell| {
+                    shell.child(
+                        self.render_settings_anchor_rail(&section_metas, cx)
+                            .opacity((0.2 + 0.8 * rail_progress).min(1.0)),
+                    )
+                });
+            let toggle = self.render_anchor_rail_toggle(rail_width, reduced_motion, window, cx);
+            (rail_shell, toggle)
+        });
         let category_content = animate_fade_settle(
             div()
                 .id(SharedString::from(format!(
                     "settings-category-{}",
                     active_category.as_str()
                 )))
+                .debug_selector(|| "settings-category-content".to_string())
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .flex()
+                .overflow_hidden()
                 .child(
                     div()
                         .id("settings-scroll-shell")
@@ -1514,8 +1667,8 @@ impl Render for SettingsPanelView {
                         .child(scroll_container)
                         .vertical_scrollbar(&self.settings_scroll),
                 )
-                .when(show_anchor_rail, |row| {
-                    row.child(self.render_settings_anchor_rail(&section_metas, cx))
+                .when_some(anchor_rail_slot, |row, (rail_shell, toggle)| {
+                    row.child(rail_shell).child(toggle)
                 }),
             SharedString::from(format!(
                 "settings-category-enter:{}",

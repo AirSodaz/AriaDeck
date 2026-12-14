@@ -345,3 +345,5 @@ settings-search-clear = Clear settings search
 settings-search-empty = No matching settings found.
 settings-anchors-title = On this page
 settings-anchors-aria = Jump to section on this page
+settings-anchors-hide = Hide page navigation
+settings-anchors-show = Show page navigation

@@ -2425,3 +2425,211 @@ fn settings_anchor_rail_hides_below_1140px_and_shows_on_wide(cx: &mut TestAppCon
     let _ = wide_cx.update(|window, cx| window.draw(cx));
     assert!(wide_cx.debug_bounds("settings-anchor-rail").is_some());
 }
+
+#[gpui::test]
+fn settings_footer_places_save_button_on_the_right(cx: &mut TestAppContext) {
+    let (view, mut cx) =
+        open_test_shell_sized(cx, gpui::size(px(1280.0), px(800.0)), |window, cx| {
+            let mut shell = AppShell::new(Theme::dark(), window, cx);
+            shell.open_settings(&OpenSettings, window, cx);
+            shell
+        });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let footer = cx
+        .debug_bounds("settings-footer")
+        .expect("settings footer bounds");
+    let save = cx
+        .debug_bounds("settings-footer-save")
+        .expect("settings footer save bounds");
+    assert!(
+        save.origin.x > footer.center().x,
+        "save button must sit on the right half of the footer (save={save:?}, footer={footer:?})"
+    );
+    assert!(
+        (footer.right() - save.right() - px(24.0)).abs() < px(2.0),
+        "save button should align to the footer's right px_6 inset (save={save:?}, footer={footer:?})"
+    );
+
+    // Inline error text stays on the left without displacing the right-aligned save button.
+    let panel = view
+        .read_with(&cx, |shell, _| shell.settings_panel().cloned())
+        .expect("settings panel open");
+    panel.update_in(&mut cx, |panel, window, cx| {
+        panel.select_settings_category(SettingsCategory::Transfers, cx);
+        panel
+            .settings_inputs
+            .download_limit
+            .update(cx, |input, cx| input.set_value("5MB", window, cx));
+        panel.submit_transfers(cx);
+    });
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let footer_after = cx
+        .debug_bounds("settings-footer")
+        .expect("settings footer bounds with error");
+    let save_after = cx
+        .debug_bounds("settings-footer-save")
+        .expect("settings footer save bounds with error");
+    assert!(
+        (footer_after.right() - save_after.right() - px(24.0)).abs() < px(2.0),
+        "save button must remain right-aligned when an inline error is shown"
+    );
+}
+
+#[gpui::test]
+fn settings_anchor_rail_middle_hover_toggles_with_right_slide_animation(cx: &mut TestAppContext) {
+    crate::accessibility::set_prefers_reduced_motion_override(Some(false));
+    let (view, mut cx) =
+        open_test_shell_sized(cx, gpui::size(px(1280.0), px(800.0)), |window, cx| {
+            let mut shell = AppShell::new(Theme::dark(), window, cx);
+            shell.configure_updates(true, false, cx);
+            shell.open_settings(&OpenSettings, window, cx);
+            shell
+        });
+    let panel = view
+        .read_with(&cx, |shell, _| shell.settings_panel().cloned())
+        .expect("settings panel open");
+
+    // Let entrance fade settle so layout bounds are stable.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+
+    let content = cx
+        .debug_bounds("settings-category-content")
+        .expect("category content bounds");
+    let rail_open = cx
+        .debug_bounds("settings-anchor-rail")
+        .expect("anchor rail visible initially");
+    let shell_open = cx
+        .debug_bounds("settings-anchor-rail-shell")
+        .expect("anchor rail shell visible initially");
+    let zone_open = cx
+        .debug_bounds("settings-anchor-toggle-zone")
+        .expect("middle hover zone bounds");
+    assert!((shell_open.size.width - px(164.0)).abs() < px(1.0));
+    assert!(
+        (zone_open.center().y - content.center().y).abs() < px(2.0),
+        "hover zone must be vertically centered (zone={zone_open:?}, content={content:?})"
+    );
+    assert!(
+        (zone_open.center().x - rail_open.origin.x).abs() < px(2.0),
+        "hover zone should straddle the divider when rail is open"
+    );
+    panel.read_with(&cx, |panel, _| {
+        assert!(!panel.anchor_rail_hidden);
+        assert!(!panel.anchor_toggle_hovered);
+    });
+
+    // Hovering the vertical middle zone reveals the toggle button.
+    cx.simulate_mouse_move(zone_open.center(), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    panel.read_with(&cx, |panel, _| {
+        assert!(panel.anchor_toggle_hovered);
+    });
+
+    // Clicking the toggle button hides the rail with a slide-out-to-right animation.
+    let toggle_bounds = cx
+        .debug_bounds("settings-anchor-toggle")
+        .expect("toggle button bounds");
+    cx.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    panel.read_with(&cx, |panel, _| {
+        assert!(panel.anchor_rail_hidden);
+        assert!(!panel.anchor_toggle_hovered);
+    });
+
+    // Mid-animation: shell width shrinks and rail origin slides rightward toward the right edge.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(80));
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    let shell_mid_out = cx
+        .debug_bounds("settings-anchor-rail-shell")
+        .expect("shell present mid slide-out");
+    let rail_mid_out = cx
+        .debug_bounds("settings-anchor-rail")
+        .expect("rail still rendered mid slide-out");
+    assert!(
+        shell_mid_out.size.width > px(1.0) && shell_mid_out.size.width < px(163.0),
+        "shell width should be mid-transition on slide-out: {shell_mid_out:?}"
+    );
+    assert!(
+        rail_mid_out.origin.x > rail_open.origin.x,
+        "rail must slide rightward while hiding (mid={rail_mid_out:?}, open={rail_open:?})"
+    );
+
+    // After animation settles: rail is completely hidden and hover zone sits at the right edge.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    assert!(cx.debug_bounds("settings-anchor-rail").is_none());
+    let shell_closed = cx
+        .debug_bounds("settings-anchor-rail-shell")
+        .expect("collapsed shell");
+    assert!(shell_closed.size.width <= px(0.5));
+    let zone_closed = cx
+        .debug_bounds("settings-anchor-toggle-zone")
+        .expect("right-edge middle hover zone");
+    assert!(
+        (zone_closed.right() - content.right()).abs() < px(2.0),
+        "when hidden, hover zone should sit at the right edge"
+    );
+
+    // Hovering the right-edge middle zone reveals the show button, and clicking slides rail back in.
+    cx.simulate_mouse_move(zone_closed.center(), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    panel.read_with(&cx, |panel, _| {
+        assert!(panel.anchor_toggle_hovered);
+    });
+
+    let toggle_closed = cx
+        .debug_bounds("settings-anchor-toggle")
+        .expect("show toggle button bounds");
+    cx.simulate_click(toggle_closed.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    panel.read_with(&cx, |panel, _| {
+        assert!(!panel.anchor_rail_hidden);
+    });
+
+    // Mid slide-in: rail slides in from the right edge (origin moves leftward toward open position).
+    cx.background_executor
+        .advance_clock(Duration::from_millis(80));
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    let shell_mid_in = cx
+        .debug_bounds("settings-anchor-rail-shell")
+        .expect("shell present mid slide-in");
+    let rail_mid_in = cx
+        .debug_bounds("settings-anchor-rail")
+        .expect("rail rendered mid slide-in");
+    assert!(
+        shell_mid_in.size.width > px(1.0) && shell_mid_in.size.width < px(163.0),
+        "shell width should be mid-transition on slide-in: {shell_mid_in:?}"
+    );
+    assert!(
+        rail_mid_in.origin.x > rail_open.origin.x && rail_mid_in.origin.x < content.right(),
+        "rail must slide in from the right edge (mid={rail_mid_in:?}, open={rail_open:?}, right={:?})",
+        content.right()
+    );
+
+    // Fully settled back open.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let _ = cx.update(|window, cx| window.draw(cx));
+    let rail_reopened = cx
+        .debug_bounds("settings-anchor-rail")
+        .expect("rail restored after slide-in");
+    assert!((rail_reopened.origin.x - rail_open.origin.x).abs() < px(1.0));
+    crate::accessibility::set_prefers_reduced_motion_override(None);
+}
