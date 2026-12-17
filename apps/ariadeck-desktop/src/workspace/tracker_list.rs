@@ -7,11 +7,17 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ariadeck_domain::{MAX_TRACKER_LIST_BODY_BYTES, format_tracker_list_text, parse_tracker_list};
-use ariadeck_settings::{AppSettings, JsonSettingsStore, TrackerListSettings};
+use ariadeck_domain::{
+    MAX_TRACKER_LIST_BODY_BYTES, format_tracker_list_text, merge_tracker_lists, parse_tracker_list,
+};
+use ariadeck_settings::{
+    AppSettings, DownloadProxySettings, JsonSettingsStore, MirrorRewriteSettings,
+    TrackerListSettings,
+};
 use tokio::sync::mpsc;
 
 use super::{
+    ProxyPasswordUpdate,
     engine_setup::default_download_dir,
     http::{OutboundNetworkConfig, fetch_bounded_with_network},
     persistence::{PersistenceCommand, TrackerRefreshCommit},
@@ -19,15 +25,43 @@ use super::{
 
 /// Auto-refresh interval when enabled (once per day).
 pub(crate) const TRACKER_AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const TRACKER_STARTUP_AUTO_REFRESH_DELAY: Duration = Duration::from_secs(15);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone)]
+pub(crate) struct TrackerRefreshNetworkOverride {
+    pub(crate) download_proxy: DownloadProxySettings,
+    pub(crate) proxy_password: ProxyPasswordUpdate,
+    pub(crate) mirror_rules: MirrorRewriteSettings,
+}
+
+impl std::fmt::Debug for TrackerRefreshNetworkOverride {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackerRefreshNetworkOverride")
+            .field("download_proxy_mode", &self.download_proxy.mode)
+            .field(
+                "proxy_password",
+                match &self.proxy_password {
+                    ProxyPasswordUpdate::Unchanged => &"Unchanged",
+                    ProxyPasswordUpdate::Detach => &"Detach",
+                    ProxyPasswordUpdate::Clear => &"Clear",
+                    ProxyPasswordUpdate::Set(_) => &"Set([REDACTED])",
+                },
+            )
+            .field("mirror_rule_count", &self.mirror_rules.rules.len())
+            .finish()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct TrackerListRefreshRequest {
     pub(crate) request_id: ariadeck_ui::RequestId,
     /// When true, only refresh if auto_refresh is on and the interval elapsed.
     pub(crate) auto: bool,
-    /// Optional form snapshot for manual refresh (source/url/enabled/auto).
+    /// Optional form snapshot for manual refresh (source/presets/urls/enabled/auto).
     pub(crate) draft: Option<TrackerListSettings>,
+    /// Optional unsaved Network tab proxy/mirror snapshot for manual refresh.
+    pub(crate) network_override: Option<TrackerRefreshNetworkOverride>,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +69,7 @@ pub(crate) struct TrackerListRefreshResult {
     pub(crate) request_id: ariadeck_ui::RequestId,
     pub(crate) settings: Option<AppSettings>,
     pub(crate) tracker_count: usize,
+    pub(crate) failed_sources: usize,
     pub(crate) result: Result<(), String>,
     pub(crate) auto: bool,
 }
@@ -58,13 +93,13 @@ pub(crate) async fn fetch_tracker_list_body_with_network(
     .await
 }
 
-pub(crate) fn refresh_tracker_list_settings(
+pub(crate) fn refresh_tracker_list_settings_from_bodies(
     current: &TrackerListSettings,
-    body: &str,
+    bodies: &[String],
 ) -> Result<(TrackerListSettings, usize), String> {
     current.validate().map_err(|error| error.to_string())?;
-    let trackers = parse_tracker_list(body);
-    if trackers.is_empty() {
+    let merged = merge_tracker_lists(bodies.iter().map(String::as_str));
+    if merged.trackers.is_empty() {
         return Err("Tracker list contained no valid announce URLs.".into());
     }
     let now = SystemTime::now()
@@ -72,10 +107,18 @@ pub(crate) fn refresh_tracker_list_settings(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let mut next = current.clone();
-    next.list_text = format_tracker_list_text(&trackers);
+    next.list_text = format_tracker_list_text(&merged.trackers);
     next.last_refreshed_at = Some(now);
     next.validate().map_err(|error| error.to_string())?;
-    Ok((next, trackers.len()))
+    Ok((next, merged.trackers.len()))
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_tracker_list_settings(
+    current: &TrackerListSettings,
+    body: &str,
+) -> Result<(TrackerListSettings, usize), String> {
+    refresh_tracker_list_settings_from_bodies(current, &[body.to_owned()])
 }
 
 fn should_auto_refresh(settings: &TrackerListSettings, now: i64) -> bool {
@@ -89,7 +132,7 @@ fn should_auto_refresh(settings: &TrackerListSettings, now: i64) -> bool {
 }
 
 enum TrackerFetchOutcome {
-    Commit(TrackerRefreshCommit),
+    Commit(Box<TrackerRefreshCommit>),
     Immediate(Box<TrackerListRefreshResult>),
 }
 
@@ -116,6 +159,7 @@ async fn fetch_and_prepare_tracker_refresh(
                 request_id: request.request_id,
                 settings: None,
                 tracker_count: 0,
+                failed_sources: 0,
                 result: Err(error),
                 auto: request.auto,
             }));
@@ -126,7 +170,9 @@ async fn fetch_and_prepare_tracker_refresh(
         // Manual refresh uses the form snapshot so Save is not required first.
         settings.tracker_list.enabled = draft.enabled;
         settings.tracker_list.source = draft.source;
+        settings.tracker_list.curated_presets = draft.curated_presets.clone();
         settings.tracker_list.custom_url = draft.custom_url.clone();
+        settings.tracker_list.custom_urls = draft.custom_urls.clone();
         settings.tracker_list.auto_refresh = draft.auto_refresh;
         // Keep last list_text/timestamp until fetch succeeds.
     }
@@ -142,6 +188,7 @@ async fn fetch_and_prepare_tracker_refresh(
                 request_id: request.request_id,
                 settings: Some(settings),
                 tracker_count,
+                failed_sources: 0,
                 result: Ok(()),
                 auto: true,
             }));
@@ -153,22 +200,43 @@ async fn fetch_and_prepare_tracker_refresh(
             request_id: request.request_id,
             settings: Some(settings),
             tracker_count: 0,
+            failed_sources: 0,
             result: Err(error.to_string()),
             auto: request.auto,
         }));
     }
 
-    let Some(url) = settings.tracker_list.fetch_url().map(str::to_owned) else {
+    let urls = settings.tracker_list.fetch_urls();
+    if urls.is_empty() {
         return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
             request_id: request.request_id,
             settings: Some(settings),
             tracker_count: 0,
+            failed_sources: 0,
             result: Err("Tracker list URL is not configured.".into()),
             auto: request.auto,
         }));
-    };
+    }
 
-    let network = match OutboundNetworkConfig::resolve_from_settings(settings.clone()).await {
+    let network = if let Some(override_cfg) = request.network_override {
+        let mut net_settings = settings.clone();
+        let existing_credential = net_settings.download_proxy.credential;
+        net_settings.download_proxy = override_cfg.download_proxy;
+        net_settings.download_proxy.credential = match &override_cfg.proxy_password {
+            ProxyPasswordUpdate::Unchanged => existing_credential,
+            ProxyPasswordUpdate::Detach | ProxyPasswordUpdate::Clear => None,
+            ProxyPasswordUpdate::Set(_) => existing_credential,
+        };
+        net_settings.mirror_rules = override_cfg.mirror_rules;
+        OutboundNetworkConfig::resolve_from_settings_with_password_override(
+            net_settings,
+            Some(override_cfg.proxy_password),
+        )
+        .await
+    } else {
+        OutboundNetworkConfig::resolve_from_settings(settings.clone()).await
+    };
+    let network = match network {
         Ok(network) => network,
         Err(error) => {
             let tracker_count = parse_tracker_list(&settings.tracker_list.list_text).len();
@@ -176,46 +244,69 @@ async fn fetch_and_prepare_tracker_refresh(
                 request_id: request.request_id,
                 settings: Some(settings),
                 tracker_count,
+                failed_sources: 0,
                 result: Err(error),
                 auto: request.auto,
             }));
         }
     };
 
-    let body = match fetch_tracker_list_body_with_network(&url, &network).await {
-        Ok(body) => body,
-        Err(error) => {
-            let tracker_count = parse_tracker_list(&settings.tracker_list.list_text).len();
-            return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
-                request_id: request.request_id,
-                settings: Some(settings),
-                tracker_count,
-                result: Err(error),
-                auto: request.auto,
-            }));
+    let mut handles = Vec::with_capacity(urls.len());
+    for url in urls {
+        let network = network.clone();
+        handles.push(tokio::spawn(async move {
+            fetch_tracker_list_body_with_network(&url, &network).await
+        }));
+    }
+    let mut bodies = Vec::new();
+    let mut errors = Vec::new();
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(body)) => bodies.push(body),
+            Ok(Err(error)) => errors.push(error),
+            Err(error) => errors.push(format!("Tracker fetch task failed: {error}")),
         }
-    };
+    }
 
-    let (next_list, count) = match refresh_tracker_list_settings(&settings.tracker_list, &body) {
-        Ok(pair) => pair,
-        Err(error) => {
-            return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
-                request_id: request.request_id,
-                settings: Some(settings),
-                tracker_count: 0,
-                result: Err(error),
-                auto: request.auto,
-            }));
-        }
-    };
+    if bodies.is_empty() {
+        let tracker_count = parse_tracker_list(&settings.tracker_list.list_text).len();
+        let error = errors
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Tracker list download failed.".into());
+        return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
+            request_id: request.request_id,
+            settings: Some(settings),
+            tracker_count,
+            failed_sources: 0,
+            result: Err(error),
+            auto: request.auto,
+        }));
+    }
 
-    TrackerFetchOutcome::Commit(TrackerRefreshCommit {
+    let (next_list, count) =
+        match refresh_tracker_list_settings_from_bodies(&settings.tracker_list, &bodies) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return TrackerFetchOutcome::Immediate(Box::new(TrackerListRefreshResult {
+                    request_id: request.request_id,
+                    settings: Some(settings),
+                    tracker_count: 0,
+                    failed_sources: 0,
+                    result: Err(error),
+                    auto: request.auto,
+                }));
+            }
+        };
+
+    TrackerFetchOutcome::Commit(Box::new(TrackerRefreshCommit {
         request_id: request.request_id,
         auto: request.auto,
         draft: request.draft,
         next_list,
         tracker_count: count,
-    })
+        failed_sources: errors.len(),
+    }))
 }
 
 pub(crate) fn spawn_tracker_list_refresh_bridge(
@@ -250,15 +341,25 @@ pub(crate) fn spawn_tracker_list_refresh_bridge(
     })
 }
 
-/// Background auto-refresh tick (checks every hour; refresh logic enforces 24h).
+/// Background auto-refresh tick (checks briefly after startup and then every hour;
+/// refresh logic enforces the 24h interval and opt-in `auto_refresh`).
 pub(crate) fn spawn_tracker_list_auto_refresh(
     runtime: tokio::runtime::Handle,
     requests: mpsc::UnboundedSender<TrackerListRefreshRequest>,
 ) -> tokio::task::JoinHandle<()> {
     runtime.spawn(async move {
+        tokio::time::sleep(TRACKER_STARTUP_AUTO_REFRESH_DELAY).await;
+        let startup_request = TrackerListRefreshRequest {
+            request_id: ariadeck_ui::RequestId::from_u64(0),
+            auto: true,
+            draft: None,
+            network_override: None,
+        };
+        if requests.send(startup_request).is_err() {
+            return;
+        }
         let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Skip the immediate first tick; wait one period so startup reapply wins.
         interval.tick().await;
         loop {
             interval.tick().await;
@@ -266,6 +367,7 @@ pub(crate) fn spawn_tracker_list_auto_refresh(
                 request_id: ariadeck_ui::RequestId::from_u64(0),
                 auto: true,
                 draft: None,
+                network_override: None,
             };
             if requests.send(request).is_err() {
                 break;
@@ -277,14 +379,16 @@ pub(crate) fn spawn_tracker_list_auto_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ariadeck_settings::TrackerListSource;
+    use ariadeck_settings::{TrackerListPreset, TrackerListSource};
 
     #[test]
     fn refresh_updates_list_text_and_timestamp() {
         let current = TrackerListSettings {
             enabled: true,
             source: TrackerListSource::Curated,
+            curated_presets: vec![TrackerListPreset::NgosangBest],
             custom_url: None,
+            custom_urls: Vec::new(),
             auto_refresh: false,
             last_refreshed_at: None,
             list_text: String::new(),
@@ -294,6 +398,31 @@ mod tests {
         assert_eq!(count, 2);
         assert!(next.list_text.contains("https://a.example/announce"));
         assert!(next.last_refreshed_at.is_some());
+    }
+
+    #[test]
+    fn refresh_merges_multiple_bodies_and_deduplicates() {
+        let current = TrackerListSettings {
+            enabled: true,
+            source: TrackerListSource::Both,
+            curated_presets: vec![TrackerListPreset::NgosangBest, TrackerListPreset::Xiu2Best],
+            custom_url: None,
+            custom_urls: vec!["https://custom.example/list.txt".into()],
+            auto_refresh: false,
+            last_refreshed_at: None,
+            list_text: String::new(),
+        };
+        let bodies = vec![
+            "https://a.example/announce\nudp://shared.example:80/announce\n".to_owned(),
+            "udp://shared.example:80/announce,https://b.example/announce\n".to_owned(),
+        ];
+        let (next, count) =
+            refresh_tracker_list_settings_from_bodies(&current, &bodies).expect("multi refresh");
+        assert_eq!(count, 3);
+        assert_eq!(
+            next.list_text,
+            "https://a.example/announce\nudp://shared.example:80/announce\nhttps://b.example/announce"
+        );
     }
 
     #[test]
@@ -416,5 +545,89 @@ mod tests {
                 .await
                 .expect("tracker fetch via manual proxy must succeed");
         assert_eq!(proxied.trim(), "udp://proxy.tracker:80/announce");
+    }
+
+    #[tokio::test]
+    async fn fetch_and_prepare_uses_unsaved_proxy_override_and_survives_partial_source_failure() {
+        use ariadeck_domain::{MirrorMatchKind, MirrorRewriteRule};
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::TcpListener,
+        };
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = JsonSettingsStore::new(dir.path().join("settings.json"));
+        let mut seeded = AppSettings::new(dir.path().join("downloads"));
+        // Disk settings have proxy disabled, while UI passes an unsaved manual proxy override.
+        seeded.download_proxy.mode = ariadeck_settings::DownloadProxyMode::Disabled;
+        store.save(&seeded).expect("seed settings");
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback proxy");
+        let proxy_addr = listener.local_addr().expect("proxy addr");
+        tokio::spawn(async move {
+            // Serve requests: good.txt succeeds (200), bad.txt fails (502, plus origin fallback fails).
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("/good.txt") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\nhttps://ok.tracker/announce\n"
+                } else {
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad"
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let draft = TrackerListSettings {
+            enabled: true,
+            source: TrackerListSource::Custom,
+            custom_urls: vec![
+                "https://trackers.invalid/good.txt".into(),
+                "https://trackers.invalid/bad.txt".into(),
+            ],
+            ..TrackerListSettings::default()
+        };
+        let mut override_proxy = seeded.download_proxy.clone();
+        override_proxy.mode = ariadeck_settings::DownloadProxyMode::Manual;
+        override_proxy.all_proxy = Some(format!("http://{proxy_addr}"));
+        let mut override_mirrors = seeded.mirror_rules.clone();
+        override_mirrors.rules.push(MirrorRewriteRule {
+            id: "test-mirror".into(),
+            name: "Test Mirror".into(),
+            enabled: true,
+            match_kind: MirrorMatchKind::Prefix,
+            pattern: "https://trackers.invalid/".into(),
+            replacement: "http://trackers.local/".into(),
+        });
+        let request = TrackerListRefreshRequest {
+            request_id: ariadeck_ui::RequestId::from_u64(42),
+            auto: false,
+            draft: Some(draft),
+            network_override: Some(TrackerRefreshNetworkOverride {
+                download_proxy: override_proxy,
+                proxy_password: ProxyPasswordUpdate::Unchanged,
+                mirror_rules: override_mirrors,
+            }),
+        };
+
+        match fetch_and_prepare_tracker_refresh(store, request).await {
+            TrackerFetchOutcome::Commit(commit) => {
+                assert_eq!(commit.tracker_count, 1);
+                assert_eq!(commit.failed_sources, 1);
+                assert_eq!(commit.next_list.list_text, "https://ok.tracker/announce");
+            }
+            TrackerFetchOutcome::Immediate(res) => {
+                panic!(
+                    "expected partial-success commit, got immediate: {:?}",
+                    res.result
+                );
+            }
+        }
     }
 }

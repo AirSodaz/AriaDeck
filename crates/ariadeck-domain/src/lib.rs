@@ -59,8 +59,12 @@ pub use task::{
     TaskSourceKind, TaskTracker, TaskUpdateError, TaskUri, TaskUriStatus,
 };
 pub use tracker_list::{
-    MAX_TRACKER_LIST_BODY_BYTES, MAX_TRACKER_LIST_ENTRIES, MAX_TRACKER_URI_LEN,
-    format_bt_tracker_option, format_tracker_list_text, parse_tracker_list,
+    MAX_TRACKER_LIST_BODY_BYTES, MAX_TRACKER_LIST_ENTRIES, MAX_TRACKER_LIST_TEXT_CHARS,
+    MAX_TRACKER_LIST_URL_CHARS, MAX_TRACKER_SUBSCRIPTION_URLS, MAX_TRACKER_URI_LEN,
+    ParsedTrackerList, TrackerSubscriptionUrlError, format_bt_tracker_option,
+    format_tracker_list_text, merge_tracker_lists, parse_tracker_list, parse_tracker_list_detailed,
+    parse_tracker_subscription_urls, validate_tracker_subscription_url,
+    validate_tracker_subscription_urls,
 };
 pub use transfer::{
     ByteCount, ByteRate, FileAllocationMethod, GlobalStat, SpeedLimitConfig, TaskConnectionPolicy,

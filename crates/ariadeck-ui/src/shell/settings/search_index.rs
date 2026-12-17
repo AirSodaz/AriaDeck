@@ -270,7 +270,7 @@ const SEARCH_SPECS: &[SearchIndexSpec] = &[
         section_title_key: "settings-tracker-list",
         label_key: "settings-tracker-enabled",
         desc_key: Some("settings-tracker-enabled-desc"),
-        keywords: "tracker bt bittorrent magnet auto refresh 追踪器 磁力 种子 自动刷新",
+        keywords: "tracker bt bittorrent magnet auto refresh ngosang xiu2 preset subscription 追踪器 磁力 种子 自动刷新 订阅 预设 去重",
         requires_updates: false,
     },
     // Notifications

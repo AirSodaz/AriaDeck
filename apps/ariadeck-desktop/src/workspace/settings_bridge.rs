@@ -321,11 +321,14 @@ pub(crate) fn deliver_tracker_list_refresh_result(
     let mapped = result.settings.as_ref().map(map_settings);
     this.workspace.update(cx, |workspace, cx| {
         workspace.set_tracker_list_refresh_result(
-            result.request_id,
-            mapped,
-            result.tracker_count,
-            outcome,
-            result.auto,
+            ariadeck_ui::TrackerListRefreshResultView {
+                request_id: result.request_id,
+                settings: mapped,
+                tracker_count: result.tracker_count,
+                failed_sources: result.failed_sources,
+                outcome,
+                auto: result.auto,
+            },
             cx,
         );
     });

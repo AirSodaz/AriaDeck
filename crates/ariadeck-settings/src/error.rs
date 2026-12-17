@@ -34,8 +34,12 @@ pub enum SettingsError {
     TooManyCategoryExtensions,
     #[error("invalid download category extension {extension:?}")]
     InvalidCategoryExtension { extension: String },
+    #[error("curated tracker list source requires at least one preset")]
+    MissingCuratedTrackerPreset,
     #[error("custom tracker list source requires an HTTPS URL")]
     MissingCustomTrackerListUrl,
+    #[error("too many custom tracker subscription URLs")]
+    TooManyTrackerListUrls,
     #[error("tracker list URL is too long")]
     TrackerListUrlTooLong,
     #[error("tracker list text is too large")]
@@ -95,7 +99,9 @@ impl SettingsError {
             | Self::EmptyCategories
             | Self::TooManyCategoryExtensions
             | Self::InvalidCategoryExtension { .. }
+            | Self::MissingCuratedTrackerPreset
             | Self::MissingCustomTrackerListUrl
+            | Self::TooManyTrackerListUrls
             | Self::TrackerListUrlTooLong
             | Self::TrackerListTextTooLarge
             | Self::InvalidTrackerListUrl { .. }

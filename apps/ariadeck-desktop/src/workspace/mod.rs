@@ -33,8 +33,8 @@ use ariadeck_ui::{
     SettingsImportResultView, SettingsSaveOutcomeView, SettingsSaveRequestView,
     SettingsSaveResultView, SwitchProfileOutcomeView, SwitchProfileRequestView,
     SwitchProfileResultView, TaskCommandRequestView, TaskCommandResultView, TaskDetailsRequestView,
-    TaskOpenRequestView, TrackerListSourceView, WorkspaceFilter, WorkspaceSnapshot,
-    WorkspaceSortDirection, WorkspaceSortKey,
+    TaskOpenRequestView, WorkspaceFilter, WorkspaceSnapshot, WorkspaceSortDirection,
+    WorkspaceSortKey,
 };
 use gpui::{AppContext as _, Context, Entity, IntoElement, Render, Subscription, Window};
 use secrecy::SecretString;
@@ -73,7 +73,7 @@ use launch_queue::LaunchQueue;
 use mapping::{
     map_core_download_offer, map_core_registry, map_discovered_cores, map_local_engine_health,
     map_profile_catalog, map_profile_catalog_request, map_query, map_settings,
-    map_settings_request, map_ui_preferences_to_query, trimmed_value,
+    map_settings_request, map_ui_preferences_to_query,
 };
 use ops::{
     execute_add_download_with_mirrors, execute_batch_task_command, execute_core_command_on_store,
@@ -661,8 +661,16 @@ impl DesktopRoot {
             AppShellEvent::SettingsImportRequested(request) => {
                 self.spawn_settings_import(request.clone(), window, cx);
             }
-            AppShellEvent::TrackerListRefreshRequested { request_id } => {
-                self.enqueue_tracker_list_refresh(*request_id, window, cx);
+            AppShellEvent::TrackerListRefreshRequested {
+                request_id,
+                network_override,
+            } => {
+                self.enqueue_tracker_list_refresh(
+                    *request_id,
+                    network_override.as_deref(),
+                    window,
+                    cx,
+                );
             }
             AppShellEvent::DiagnosticExportRequested(request) => {
                 self.spawn_diagnostic_export(request.clone(), window, cx);
@@ -1590,33 +1598,39 @@ impl DesktopRoot {
     fn enqueue_tracker_list_refresh(
         &self,
         request_id: ariadeck_ui::RequestId,
+        network_override: Option<&ariadeck_ui::TrackerRefreshNetworkOverrideView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = self.workspace.read(cx).settings().tracker_list.clone();
-        let draft = ariadeck_settings::TrackerListSettings {
-            enabled: draft.enabled,
-            source: match draft.source {
-                TrackerListSourceView::Curated => ariadeck_settings::TrackerListSource::Curated,
-                TrackerListSourceView::Custom => ariadeck_settings::TrackerListSource::Custom,
-            },
-            custom_url: trimmed_value(&draft.custom_url),
-            auto_refresh: draft.auto_refresh,
-            last_refreshed_at: draft.last_refreshed_at,
-            list_text: draft.list_text,
-        };
+        let draft =
+            mapping::map_tracker_list_from_view(&self.workspace.read(cx).settings().tracker_list);
+        let mapped_network_override = network_override.and_then(|override_view| {
+            let proxy_password =
+                mapping::map_proxy_password_update(override_view.proxy_password.clone()).ok()?;
+            Some(tracker_list::TrackerRefreshNetworkOverride {
+                download_proxy: mapping::map_download_proxy_from_view(
+                    &override_view.download_proxy,
+                    None,
+                ),
+                proxy_password,
+                mirror_rules: mapping::map_mirror_rules_from_view(&override_view.mirror_rules),
+            })
+        });
         let Some(sender) = &self.tracker_list_sender else {
             self.workspace.update(cx, |workspace, cx| {
                 workspace.set_tracker_list_refresh_result(
-                    request_id,
-                    None,
-                    0,
-                    Err(OperationErrorView {
-                        code: "settings.tracker_refresh_unavailable".into(),
-                        summary: "Tracker list refresh is unavailable for this session.".into(),
-                        retryable: false,
-                    }),
-                    false,
+                    ariadeck_ui::TrackerListRefreshResultView {
+                        request_id,
+                        settings: None,
+                        tracker_count: 0,
+                        failed_sources: 0,
+                        outcome: Err(OperationErrorView {
+                            code: "settings.tracker_refresh_unavailable".into(),
+                            summary: "Tracker list refresh is unavailable for this session.".into(),
+                            retryable: false,
+                        }),
+                        auto: false,
+                    },
                     cx,
                 );
             });
@@ -1628,20 +1642,24 @@ impl DesktopRoot {
                 request_id,
                 auto: false,
                 draft: Some(draft),
+                network_override: mapped_network_override,
             })
             .is_err()
         {
             self.workspace.update(cx, |workspace, cx| {
                 workspace.set_tracker_list_refresh_result(
-                    request_id,
-                    None,
-                    0,
-                    Err(OperationErrorView {
-                        code: "settings.tracker_refresh_failed".into(),
-                        summary: "The tracker list refresh worker stopped unexpectedly.".into(),
-                        retryable: true,
-                    }),
-                    false,
+                    ariadeck_ui::TrackerListRefreshResultView {
+                        request_id,
+                        settings: None,
+                        tracker_count: 0,
+                        failed_sources: 0,
+                        outcome: Err(OperationErrorView {
+                            code: "settings.tracker_refresh_failed".into(),
+                            summary: "The tracker list refresh worker stopped unexpectedly.".into(),
+                            retryable: true,
+                        }),
+                        auto: false,
+                    },
                     cx,
                 );
             });

@@ -75,10 +75,11 @@ use crate::{
     TaskDetailsOutcomeView, TaskDetailsRequestView, TaskDetailsResultView, TaskDetailsView,
     TaskFileView, TaskIdentity, TaskOpenOutcomeView, TaskOpenRequestView, TaskOpenResultView,
     TaskOpenTargetView, TaskOptionView, TaskPathValidationView, TaskSourceKindExt as _,
-    TaskStatusView, Theme, ThemeMode, TrackerListSettingsView, TrackerListSourceView,
-    TransferPolicySettingsView, Translator, WorkspaceFilter, WorkspaceFilterExt as _,
-    WorkspaceQuery, WorkspaceSnapshot, WorkspaceSortDirection, WorkspaceSortKey, format_bytes,
-    format_eta, format_percent, format_rate, format_share_ratio,
+    TaskStatusView, Theme, ThemeMode, TrackerListPresetView, TrackerListSettingsView,
+    TrackerListSourceView, TrackerRefreshNetworkOverrideView, TransferPolicySettingsView,
+    Translator, WorkspaceFilter, WorkspaceFilterExt as _, WorkspaceQuery, WorkspaceSnapshot,
+    WorkspaceSortDirection, WorkspaceSortKey, format_bytes, format_eta, format_percent,
+    format_rate, format_share_ratio,
 };
 use crate::{
     CloseEditTask, DomainHeaderPresetView, FileChecksumProgressView, FileChecksumRequestView,
@@ -215,9 +216,10 @@ pub enum AppShellEvent {
     SettingsSaveRequested(SettingsSaveRequestView),
     SettingsExportRequested(SettingsExportRequestView),
     SettingsImportRequested(SettingsImportRequestView),
-    /// Fetch the configured tracker list URL and apply it (D1 / D-041).
+    /// Fetch the configured tracker list URL(s) and apply them (D1 / D-041).
     TrackerListRefreshRequested {
         request_id: RequestId,
+        network_override: Option<Box<TrackerRefreshNetworkOverrideView>>,
     },
     DiagnosticExportRequested(DiagnosticExportRequestView),
     SwitchProfileRequested(SwitchProfileRequestView),
@@ -410,6 +412,7 @@ pub(crate) struct SettingsPage {
     /// Tracker list drafts (D1); saved with Transfers.
     draft_tracker_enabled: bool,
     draft_tracker_source: crate::TrackerListSourceView,
+    draft_tracker_presets: Vec<crate::TrackerListPresetView>,
     draft_tracker_auto_refresh: bool,
     clear_proxy_password: bool,
     /// Profile id currently open in the inline editor (Settings → Profiles).
@@ -625,8 +628,8 @@ pub(crate) struct SettingsInputs {
     pub(crate) max_connection: Entity<InputState>,
     pub(crate) split: Entity<InputState>,
     pub(crate) min_split_size: Entity<InputState>,
-    pub(crate) tracker_custom_url: Entity<InputState>,
-    pub(crate) tracker_list_text: Entity<InputState>,
+    pub(crate) tracker_custom_urls: Entity<TextareaState>,
+    pub(crate) tracker_list_text: Entity<TextareaState>,
     pub(crate) category_name: Entity<InputState>,
     pub(crate) category_extensions: Entity<InputState>,
     pub(crate) header_preset_name: Entity<InputState>,

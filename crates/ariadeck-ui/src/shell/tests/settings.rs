@@ -2800,3 +2800,133 @@ fn settings_anchor_rail_middle_hover_toggles_with_right_slide_animation(cx: &mut
     assert!((rail_reopened.origin.x - rail_open.origin.x).abs() < px(1.0));
     crate::accessibility::set_prefers_reduced_motion_override(None);
 }
+
+#[gpui::test]
+fn tracker_list_supports_multiline_format_dedupe_presets_and_unsaved_proxy_override(
+    cx: &mut TestAppContext,
+) {
+    let initial = SettingsView {
+        color_scheme: ColorSchemeView::Dark,
+        language: LanguagePreferenceView::English,
+        download_directory: "C:/Downloads".into(),
+        categories: vec![crate::DownloadCategoryView {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            name: "General".into(),
+            directory: "C:/Downloads".into(),
+            extensions: String::new(),
+            is_fallback: true,
+        }],
+        ..SettingsView::default()
+    };
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| AppShell::new_with_settings(initial, window, cx));
+
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = view.update(cx, |_, cx| {
+        cx.subscribe(&view, move |_, _, event: &AppShellEvent, _| {
+            sink.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+        })
+    });
+
+    view.update_in(cx, |shell, window, cx| {
+        shell.open_settings(&OpenSettings, window, cx);
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.select_settings_category(SettingsCategory::Transfers, cx);
+            // Multiline input + AriaNg comma-separated paste + format & dedupe.
+            panel.settings_inputs.tracker_list_text.update(cx, |input, cx| {
+                input.set_value(
+                    "bt-tracker=https://a.example/announce, udp://b.example:80/announce\nhttps://a.example/announce\nftp://invalid.example/announce",
+                    window,
+                    cx,
+                );
+            });
+            panel.format_and_dedupe_tracker_list(window, cx);
+            assert_eq!(
+                panel.settings_inputs.tracker_list_text.read(cx).value().to_string(),
+                "https://a.example/announce\nudp://b.example:80/announce"
+            );
+
+            // Selecting a second preset works, and cannot deselect the last remaining preset.
+            panel.toggle_tracker_preset(TrackerListPresetView::Xiu2Best, cx);
+            assert_eq!(
+                panel.settings_page.draft_tracker_presets,
+                vec![
+                    TrackerListPresetView::NgosangBest,
+                    TrackerListPresetView::Xiu2Best
+                ]
+            );
+            panel.toggle_tracker_preset(TrackerListPresetView::NgosangBest, cx);
+            panel.toggle_tracker_preset(TrackerListPresetView::Xiu2Best, cx);
+            assert_eq!(
+                panel.settings_page.draft_tracker_presets,
+                vec![TrackerListPresetView::Xiu2Best]
+            );
+
+            // Custom URL validation runs synchronously before save/refresh.
+            panel.select_tracker_list_source(TrackerListSourceView::Custom, cx);
+            panel.settings_inputs.tracker_custom_urls.update(cx, |input, cx| {
+                input.set_value("http://insecure.example/list.txt", window, cx);
+            });
+            panel.submit_transfers(cx);
+            assert!(panel.settings_page.error.is_some());
+
+            // Valid custom URLs + unsaved Network proxy draft are forwarded on Refresh.
+            panel.settings_inputs.tracker_custom_urls.update(cx, |input, cx| {
+                input.set_value(
+                    "https://one.example/trackers.txt\nhttps://two.example/trackers.txt",
+                    window,
+                    cx,
+                );
+            });
+            panel.select_proxy_mode(ProxyModeView::Manual, cx);
+            panel.settings_inputs.all_proxy.update(cx, |input, cx| {
+                input.set_value("socks5://127.0.0.1:7891", window, cx);
+            });
+            panel.request_tracker_list_refresh(cx);
+            assert!(panel.settings_page.error.is_none());
+        });
+    });
+
+    let events = events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let refresh_event = events
+        .iter()
+        .find_map(|event| match event {
+            AppShellEvent::TrackerListRefreshRequested {
+                network_override, ..
+            } => Some(network_override),
+            _ => None,
+        })
+        .expect("refresh event emitted");
+    let override_cfg = refresh_event
+        .as_ref()
+        .expect("unsaved manual socks5 proxy draft must be forwarded");
+    assert_eq!(override_cfg.download_proxy.mode, ProxyModeView::Manual);
+    assert_eq!(
+        override_cfg.download_proxy.all_proxy,
+        "socks5://127.0.0.1:7891"
+    );
+
+    // Clear button empties textarea.
+    view.update_in(cx, |shell, window, cx| {
+        let panel = shell.settings_panel().expect("settings open").clone();
+        panel.update(cx, |panel, cx| {
+            panel.pending_tracker_refresh = false;
+            panel.clear_tracker_list_text(window, cx);
+            assert_eq!(
+                panel
+                    .settings_inputs
+                    .tracker_list_text
+                    .read(cx)
+                    .value()
+                    .to_string(),
+                ""
+            );
+        });
+    });
+}

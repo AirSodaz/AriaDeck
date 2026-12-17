@@ -61,16 +61,29 @@ settings-integrity-check-disable = Disable integrity check for new downloads
 settings-transfer-policy-hint = Concurrent downloads: all current and future downloads. Connections/split/allocation/integrity: new downloads by default.
 
 settings-tracker-list = BitTorrent trackers
-settings-tracker-list-desc = Optional extra announce URLs applied as aria2 global bt-tracker. Network fetch happens only when you refresh or enable auto-refresh.
+settings-tracker-list-desc = Optional extra announce URLs applied as aria2 global bt-tracker. Network fetch happens only when you refresh or enable auto-refresh (using your configured download proxy and mirror rules).
 settings-tracker-enabled = Apply extra trackers
 settings-tracker-enabled-desc = Push the list below to aria2 as bt-tracker for new BitTorrent downloads.
 settings-tracker-enabled-aria = Enable extra BitTorrent trackers
 settings-tracker-source = List source
-settings-tracker-source-desc = Curated public list or a custom HTTPS URL you provide.
+settings-tracker-source-desc = Curated public presets, custom HTTPS subscription URLs, or both merged together.
 settings-tracker-source-aria = Tracker list source
 settings-tracker-source-curated = Curated
-settings-tracker-source-custom = Custom URL
-settings-tracker-custom-url = Custom list URL
+settings-tracker-source-custom = Custom URLs
+settings-tracker-source-both = Both
+settings-tracker-presets = Curated presets
+settings-tracker-presets-desc = Select one or more built-in public lists to merge and deduplicate on refresh.
+settings-tracker-preset-ngosang-best = ngosang · best
+settings-tracker-preset-ngosang-all = ngosang · all
+settings-tracker-preset-ngosang-best-ip = ngosang · best_ip
+settings-tracker-preset-xiu2-best = XIU2 · best
+settings-tracker-preset-xiu2-all = XIU2 · all
+settings-tracker-preset-xiu2-http = XIU2 · http
+settings-tracker-custom-urls = Custom subscription URLs
+settings-tracker-custom-urls-placeholder =
+    https://example.com/trackers-1.txt
+    https://example.com/trackers-2.txt
+settings-tracker-custom-urls-hint = One HTTPS URL per line (up to 16). Refresh merges and deduplicates all sources.
 settings-tracker-auto-refresh = Auto-refresh daily
 settings-tracker-auto-refresh-desc = While AriaDeck is running, re-download the list at most once per day. Off by default.
 settings-tracker-auto-refresh-aria = Automatically refresh tracker list daily
@@ -78,8 +91,29 @@ settings-tracker-refresh = Refresh now
 settings-tracker-refresh-aria = Download tracker list from the selected source
 settings-tracker-last-refreshed = { $count } trackers · last refresh { $when }
 settings-tracker-never-refreshed = { $count } trackers · not refreshed yet
+settings-tracker-time-just-now = just now
+settings-tracker-time-minutes = { $count ->
+    [one] 1 minute ago
+   *[other] { $count } minutes ago
+}
+settings-tracker-time-hours = { $count ->
+    [one] 1 hour ago
+   *[other] { $count } hours ago
+}
+settings-tracker-time-days = { $count ->
+    [one] 1 day ago
+   *[other] { $count } days ago
+}
 settings-tracker-list-text = Tracker list
-settings-tracker-list-hint = One announce URL per line. You can edit or paste manually; Save applies the text to aria2 when enabled.
+settings-tracker-format-dedupe = Format & dedupe
+settings-tracker-format-dedupe-aria = Format and deduplicate tracker list
+settings-tracker-clear = Clear
+settings-tracker-clear-aria = Clear tracker list text
+settings-tracker-list-placeholder =
+    https://tracker.example/announce
+    udp://tracker.example:80/announce
+settings-tracker-list-hint = One announce URL per line (also accepts comma-separated paste). Refreshing replaces this list with the fetched result; Save applies changes to aria2 when enabled.
+settings-tracker-list-diagnostics = { $duplicates } duplicate · { $invalid } invalid · { $truncated } over limit (ignored on apply).
 
 settings-notifications = Notifications
 settings-volume = Volume

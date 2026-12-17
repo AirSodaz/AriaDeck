@@ -41,9 +41,10 @@ use ariadeck_ui::{
     ProxyModeView, ProxyPasswordUpdateView, SettingsView, SpeedLimitSettingsView, SpeedSampleView,
     StoppedHistoryView, TaskCountsView, TaskDetailsView, TaskErrorView, TaskFileView, TaskIdentity,
     TaskOptionView, TaskPathValidationView, TaskPeerView, TaskServerView, TaskStatusView,
-    TaskTrackerView, TaskUriStatusView, TaskUriView, TrackerListSettingsView,
-    TrackerListSourceView, TransferPolicySettingsView, WorkspaceFilter, WorkspaceQuery,
-    WorkspaceSnapshot, WorkspaceSortDirection, WorkspaceSortKey, format_speed_limit_field,
+    TaskTrackerView, TaskUriStatusView, TaskUriView, TrackerListPresetView,
+    TrackerListSettingsView, TrackerListSourceView, TransferPolicySettingsView, WorkspaceFilter,
+    WorkspaceQuery, WorkspaceSnapshot, WorkspaceSortDirection, WorkspaceSortKey,
+    format_speed_limit_field,
 };
 use secrecy::SecretString;
 
@@ -671,17 +672,7 @@ pub(crate) fn map_settings(settings: &AppSettings) -> SettingsView {
                 is_fallback: category.is_fallback,
             })
             .collect(),
-        tracker_list: TrackerListSettingsView {
-            enabled: settings.tracker_list.enabled,
-            source: match settings.tracker_list.source {
-                ariadeck_settings::TrackerListSource::Curated => TrackerListSourceView::Curated,
-                ariadeck_settings::TrackerListSource::Custom => TrackerListSourceView::Custom,
-            },
-            custom_url: settings.tracker_list.custom_url.clone().unwrap_or_default(),
-            auto_refresh: settings.tracker_list.auto_refresh,
-            last_refreshed_at: settings.tracker_list.last_refreshed_at,
-            list_text: settings.tracker_list.list_text.clone(),
-        },
+        tracker_list: map_tracker_list_to_view(&settings.tracker_list),
         header_presets: settings
             .header_presets
             .iter()
@@ -723,18 +714,7 @@ pub(crate) fn map_settings_request(
     current: &AppSettings,
     password: ProxyPasswordUpdateView,
 ) -> Result<(AppSettings, ProxyPasswordUpdate), String> {
-    let password = match password {
-        ProxyPasswordUpdateView::Unchanged => ProxyPasswordUpdate::Unchanged,
-        ProxyPasswordUpdateView::Detach => ProxyPasswordUpdate::Detach,
-        ProxyPasswordUpdateView::Clear => ProxyPasswordUpdate::Clear,
-        ProxyPasswordUpdateView::Set(password) => {
-            let password = password.into_inner();
-            if password.is_empty() {
-                return Err("Proxy password must not be empty.".into());
-            }
-            ProxyPasswordUpdate::Set(SecretString::from(password))
-        }
-    };
+    let password = map_proxy_password_update(password)?;
     let credential = match &password {
         ProxyPasswordUpdate::Unchanged => current.download_proxy.credential,
         ProxyPasswordUpdate::Detach => None,
@@ -753,28 +733,7 @@ pub(crate) fn map_settings_request(
             LanguagePreferenceView::ChineseSimplified => LanguagePreference::ZhCn,
         },
         download_directory: PathBuf::from(settings.download_directory.trim()),
-        download_proxy: DownloadProxySettings {
-            mode: match settings.download_proxy.mode {
-                ProxyModeView::Disabled => DownloadProxyMode::Disabled,
-                ProxyModeView::System => DownloadProxyMode::System,
-                ProxyModeView::Manual => DownloadProxyMode::Manual,
-            },
-            all_proxy: trimmed_value(&settings.download_proxy.all_proxy),
-            http_proxy: trimmed_value(&settings.download_proxy.http_proxy),
-            https_proxy: trimmed_value(&settings.download_proxy.https_proxy),
-            ftp_proxy: trimmed_value(&settings.download_proxy.ftp_proxy),
-            no_proxy: settings
-                .download_proxy
-                .no_proxy
-                .iter()
-                .map(|entry| entry.trim())
-                .filter(|entry| !entry.is_empty())
-                .map(ToOwned::to_owned)
-                .collect(),
-            username: trimmed_value(&settings.download_proxy.username),
-            credential,
-            check_certificate: settings.download_proxy.check_certificate,
-        },
+        download_proxy: map_download_proxy_from_view(&settings.download_proxy, credential),
         speed_limits: SpeedLimitSettings {
             download_limit: settings
                 .speed_limits
@@ -852,17 +811,7 @@ pub(crate) fn map_settings_request(
             ..current.ui
         },
         categories: Vec::new(),
-        tracker_list: ariadeck_settings::TrackerListSettings {
-            enabled: settings.tracker_list.enabled,
-            source: match settings.tracker_list.source {
-                TrackerListSourceView::Curated => ariadeck_settings::TrackerListSource::Curated,
-                TrackerListSourceView::Custom => ariadeck_settings::TrackerListSource::Custom,
-            },
-            custom_url: trimmed_value(&settings.tracker_list.custom_url),
-            auto_refresh: settings.tracker_list.auto_refresh,
-            last_refreshed_at: settings.tracker_list.last_refreshed_at,
-            list_text: settings.tracker_list.list_text.clone(),
-        },
+        tracker_list: map_tracker_list_from_view(&settings.tracker_list),
         header_presets: settings
             .header_presets
             .iter()
@@ -888,25 +837,7 @@ pub(crate) fn map_settings_request(
                     .collect(),
             })
             .collect(),
-        mirror_rules: MirrorRewriteSettings {
-            keep_original_as_mirror: settings.mirror_rules.keep_original_as_mirror,
-            rules: settings
-                .mirror_rules
-                .rules
-                .iter()
-                .map(|rule| MirrorRewriteRule {
-                    id: rule.id.trim().to_owned(),
-                    name: rule.name.trim().to_owned(),
-                    enabled: rule.enabled,
-                    match_kind: match rule.match_kind {
-                        MirrorMatchKindView::Prefix => MirrorMatchKind::Prefix,
-                        MirrorMatchKindView::Host => MirrorMatchKind::Host,
-                    },
-                    pattern: rule.pattern.trim().to_owned(),
-                    replacement: rule.replacement.trim().to_owned(),
-                })
-                .collect(),
-        },
+        mirror_rules: map_mirror_rules_from_view(&settings.mirror_rules),
     };
     let mut categories = Vec::with_capacity(settings.categories.len());
     for category in &settings.categories {
@@ -946,6 +877,147 @@ pub(crate) fn map_settings_request(
     ariadeck_settings::sync_download_directory_from_fallback(&mut mapped);
     mapped.validate().map_err(|error| error.to_string())?;
     Ok((mapped, password))
+}
+
+pub(crate) fn map_proxy_password_update(
+    password: ProxyPasswordUpdateView,
+) -> Result<ProxyPasswordUpdate, String> {
+    match password {
+        ProxyPasswordUpdateView::Unchanged => Ok(ProxyPasswordUpdate::Unchanged),
+        ProxyPasswordUpdateView::Detach => Ok(ProxyPasswordUpdate::Detach),
+        ProxyPasswordUpdateView::Clear => Ok(ProxyPasswordUpdate::Clear),
+        ProxyPasswordUpdateView::Set(password) => {
+            let password = password.into_inner();
+            if password.is_empty() {
+                return Err("Proxy password must not be empty.".into());
+            }
+            Ok(ProxyPasswordUpdate::Set(SecretString::from(password)))
+        }
+    }
+}
+
+pub(crate) fn map_download_proxy_from_view(
+    proxy: &DownloadProxySettingsView,
+    credential: Option<ariadeck_settings::ProxyCredentialRef>,
+) -> DownloadProxySettings {
+    DownloadProxySettings {
+        mode: match proxy.mode {
+            ProxyModeView::Disabled => DownloadProxyMode::Disabled,
+            ProxyModeView::System => DownloadProxyMode::System,
+            ProxyModeView::Manual => DownloadProxyMode::Manual,
+        },
+        all_proxy: trimmed_value(&proxy.all_proxy),
+        http_proxy: trimmed_value(&proxy.http_proxy),
+        https_proxy: trimmed_value(&proxy.https_proxy),
+        ftp_proxy: trimmed_value(&proxy.ftp_proxy),
+        no_proxy: proxy
+            .no_proxy
+            .iter()
+            .map(|entry| entry.trim())
+            .filter(|entry| !entry.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        username: trimmed_value(&proxy.username),
+        credential,
+        check_certificate: proxy.check_certificate,
+    }
+}
+
+pub(crate) fn map_mirror_rules_from_view(
+    mirrors: &MirrorRewriteSettingsView,
+) -> MirrorRewriteSettings {
+    MirrorRewriteSettings {
+        keep_original_as_mirror: mirrors.keep_original_as_mirror,
+        rules: mirrors
+            .rules
+            .iter()
+            .map(|rule| MirrorRewriteRule {
+                id: rule.id.trim().to_owned(),
+                name: rule.name.trim().to_owned(),
+                enabled: rule.enabled,
+                match_kind: match rule.match_kind {
+                    MirrorMatchKindView::Prefix => MirrorMatchKind::Prefix,
+                    MirrorMatchKindView::Host => MirrorMatchKind::Host,
+                },
+                pattern: rule.pattern.trim().to_owned(),
+                replacement: rule.replacement.trim().to_owned(),
+            })
+            .collect(),
+    }
+}
+
+fn map_tracker_preset_to_view(
+    preset: ariadeck_settings::TrackerListPreset,
+) -> TrackerListPresetView {
+    match preset {
+        ariadeck_settings::TrackerListPreset::NgosangBest => TrackerListPresetView::NgosangBest,
+        ariadeck_settings::TrackerListPreset::NgosangAll => TrackerListPresetView::NgosangAll,
+        ariadeck_settings::TrackerListPreset::NgosangBestIp => TrackerListPresetView::NgosangBestIp,
+        ariadeck_settings::TrackerListPreset::Xiu2Best => TrackerListPresetView::Xiu2Best,
+        ariadeck_settings::TrackerListPreset::Xiu2All => TrackerListPresetView::Xiu2All,
+        ariadeck_settings::TrackerListPreset::Xiu2Http => TrackerListPresetView::Xiu2Http,
+    }
+}
+
+fn map_tracker_preset_from_view(
+    preset: TrackerListPresetView,
+) -> ariadeck_settings::TrackerListPreset {
+    match preset {
+        TrackerListPresetView::NgosangBest => ariadeck_settings::TrackerListPreset::NgosangBest,
+        TrackerListPresetView::NgosangAll => ariadeck_settings::TrackerListPreset::NgosangAll,
+        TrackerListPresetView::NgosangBestIp => ariadeck_settings::TrackerListPreset::NgosangBestIp,
+        TrackerListPresetView::Xiu2Best => ariadeck_settings::TrackerListPreset::Xiu2Best,
+        TrackerListPresetView::Xiu2All => ariadeck_settings::TrackerListPreset::Xiu2All,
+        TrackerListPresetView::Xiu2Http => ariadeck_settings::TrackerListPreset::Xiu2Http,
+    }
+}
+
+pub(crate) fn map_tracker_list_to_view(
+    tracker: &ariadeck_settings::TrackerListSettings,
+) -> TrackerListSettingsView {
+    TrackerListSettingsView {
+        enabled: tracker.enabled,
+        source: match tracker.source {
+            ariadeck_settings::TrackerListSource::Curated => TrackerListSourceView::Curated,
+            ariadeck_settings::TrackerListSource::Custom => TrackerListSourceView::Custom,
+            ariadeck_settings::TrackerListSource::Both => TrackerListSourceView::Both,
+        },
+        curated_presets: tracker
+            .curated_presets
+            .iter()
+            .copied()
+            .map(map_tracker_preset_to_view)
+            .collect(),
+        custom_urls: tracker.effective_custom_urls().join("\n"),
+        auto_refresh: tracker.auto_refresh,
+        last_refreshed_at: tracker.last_refreshed_at,
+        list_text: tracker.list_text.clone(),
+    }
+}
+
+pub(crate) fn map_tracker_list_from_view(
+    tracker: &TrackerListSettingsView,
+) -> ariadeck_settings::TrackerListSettings {
+    let custom_urls = ariadeck_domain::parse_tracker_subscription_urls(&tracker.custom_urls);
+    ariadeck_settings::TrackerListSettings {
+        enabled: tracker.enabled,
+        source: match tracker.source {
+            TrackerListSourceView::Curated => ariadeck_settings::TrackerListSource::Curated,
+            TrackerListSourceView::Custom => ariadeck_settings::TrackerListSource::Custom,
+            TrackerListSourceView::Both => ariadeck_settings::TrackerListSource::Both,
+        },
+        curated_presets: tracker
+            .curated_presets
+            .iter()
+            .copied()
+            .map(map_tracker_preset_from_view)
+            .collect(),
+        custom_url: custom_urls.first().cloned(),
+        custom_urls,
+        auto_refresh: tracker.auto_refresh,
+        last_refreshed_at: tracker.last_refreshed_at,
+        list_text: tracker.list_text.clone(),
+    }
 }
 
 pub(crate) fn trimmed_value(value: &str) -> Option<String> {

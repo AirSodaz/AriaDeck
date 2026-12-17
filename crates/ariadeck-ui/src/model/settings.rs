@@ -197,18 +197,56 @@ impl Default for TransferPolicySettingsView {
     }
 }
 
+/// Built-in curated BitTorrent tracker subscription presets.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TrackerListPresetView {
+    NgosangBest,
+    NgosangAll,
+    NgosangBestIp,
+    Xiu2Best,
+    Xiu2All,
+    Xiu2Http,
+}
+
+impl TrackerListPresetView {
+    #[must_use]
+    pub const fn all() -> [Self; 6] {
+        [
+            Self::NgosangBest,
+            Self::NgosangAll,
+            Self::NgosangBestIp,
+            Self::Xiu2Best,
+            Self::Xiu2All,
+            Self::Xiu2Http,
+        ]
+    }
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::NgosangBest => "settings-tracker-preset-ngosang-best",
+            Self::NgosangAll => "settings-tracker-preset-ngosang-all",
+            Self::NgosangBestIp => "settings-tracker-preset-ngosang-best-ip",
+            Self::Xiu2Best => "settings-tracker-preset-xiu2-best",
+            Self::Xiu2All => "settings-tracker-preset-xiu2-all",
+            Self::Xiu2Http => "settings-tracker-preset-xiu2-http",
+        }
+    }
+}
+
 /// Extra BitTorrent trackers applied as aria2 global `bt-tracker` (D1).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TrackerListSourceView {
     #[default]
     Curated,
     Custom,
+    Both,
 }
 
 impl TrackerListSourceView {
     #[must_use]
-    pub const fn all() -> [Self; 2] {
-        [Self::Curated, Self::Custom]
+    pub const fn all() -> [Self; 3] {
+        [Self::Curated, Self::Custom, Self::Both]
     }
 
     #[must_use]
@@ -216,7 +254,18 @@ impl TrackerListSourceView {
         match self {
             Self::Curated => 0,
             Self::Custom => 1,
+            Self::Both => 2,
         }
+    }
+
+    #[must_use]
+    pub const fn uses_curated(self) -> bool {
+        matches!(self, Self::Curated | Self::Both)
+    }
+
+    #[must_use]
+    pub const fn uses_custom(self) -> bool {
+        matches!(self, Self::Custom | Self::Both)
     }
 
     #[must_use]
@@ -224,18 +273,98 @@ impl TrackerListSourceView {
         match self {
             Self::Curated => "settings-tracker-source-curated",
             Self::Custom => "settings-tracker-source-custom",
+            Self::Both => "settings-tracker-source-both",
         }
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackerListSettingsView {
     pub enabled: bool,
     pub source: TrackerListSourceView,
-    pub custom_url: String,
+    pub curated_presets: Vec<TrackerListPresetView>,
+    /// Newline-separated custom HTTPS subscription URLs.
+    pub custom_urls: String,
     pub auto_refresh: bool,
     pub last_refreshed_at: Option<i64>,
     pub list_text: String,
+}
+
+impl Default for TrackerListSettingsView {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            source: TrackerListSourceView::default(),
+            curated_presets: vec![TrackerListPresetView::NgosangBest],
+            custom_urls: String::new(),
+            auto_refresh: false,
+            last_refreshed_at: None,
+            list_text: String::new(),
+        }
+    }
+}
+
+impl TrackerListSettingsView {
+    /// Validate draft tracker settings synchronously in the UI layer, returning
+    /// `(error_code, i18n_message_key)` on failure.
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        if self.list_text.chars().count() > ariadeck_domain::MAX_TRACKER_LIST_TEXT_CHARS {
+            return Err((
+                "settings.tracker_text_limit",
+                "error-settings-tracker-text-limit",
+            ));
+        }
+        if self.source.uses_curated() && self.curated_presets.is_empty() {
+            return Err((
+                "settings.tracker_preset_empty",
+                "error-settings-tracker-preset-empty",
+            ));
+        }
+        if self.source.uses_custom() {
+            let urls = ariadeck_domain::parse_tracker_subscription_urls(&self.custom_urls);
+            if let Err(err) = ariadeck_domain::validate_tracker_subscription_urls(&urls) {
+                return Err(match err {
+                    ariadeck_domain::TrackerSubscriptionUrlError::Empty => (
+                        "settings.tracker_url_empty",
+                        "error-settings-tracker-url-empty",
+                    ),
+                    ariadeck_domain::TrackerSubscriptionUrlError::TooManyUrls => (
+                        "settings.tracker_url_limit",
+                        "error-settings-tracker-url-limit",
+                    ),
+                    ariadeck_domain::TrackerSubscriptionUrlError::UrlTooLong
+                    | ariadeck_domain::TrackerSubscriptionUrlError::InvalidSyntax
+                    | ariadeck_domain::TrackerSubscriptionUrlError::InsecureScheme
+                    | ariadeck_domain::TrackerSubscriptionUrlError::CredentialsNotAllowed
+                    | ariadeck_domain::TrackerSubscriptionUrlError::MissingHost => (
+                        "settings.tracker_url_invalid",
+                        "error-settings-tracker-url-invalid",
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Optional unsaved Network tab proxy/mirror draft forwarded with a manual
+/// tracker refresh request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrackerRefreshNetworkOverrideView {
+    pub download_proxy: DownloadProxySettingsView,
+    pub proxy_password: ProxyPasswordUpdateView,
+    pub mirror_rules: MirrorRewriteSettingsView,
+}
+
+/// Result payload delivered to [`crate::AppShell::set_tracker_list_refresh_result`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrackerListRefreshResultView {
+    pub request_id: RequestId,
+    pub settings: Option<SettingsView>,
+    pub tracker_count: usize,
+    pub failed_sources: usize,
+    pub outcome: Result<(), OperationErrorView>,
+    pub auto: bool,
 }
 
 impl TransferPolicySettingsView {

@@ -17,6 +17,8 @@ use ariadeck_domain::MirrorRewriteRule;
 use ariadeck_settings::{AppSettings, SystemProxyCredentialStore};
 use secrecy::ExposeSecret;
 
+use super::ProxyPasswordUpdate;
+
 pub(crate) const USER_AGENT: &str = concat!("AriaDeck/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECT_HOPS: usize = 5;
 
@@ -301,13 +303,31 @@ impl OutboundNetworkConfig {
     /// Resolve `AppSettings` into an [`OutboundNetworkConfig`], querying OS
     /// system proxy settings and manual proxy credentials on a blocking thread.
     pub(crate) async fn resolve_from_settings(settings: AppSettings) -> Result<Self, String> {
+        Self::resolve_from_settings_with_password_override(settings, None).await
+    }
+
+    /// Resolve `AppSettings` into an [`OutboundNetworkConfig`], optionally
+    /// overriding the manual proxy password in memory without touching the
+    /// OS credential store.
+    pub(crate) async fn resolve_from_settings_with_password_override(
+        settings: AppSettings,
+        password_override: Option<ProxyPasswordUpdate>,
+    ) -> Result<Self, String> {
         let mirror_rules = settings.mirror_rules.rules.clone();
-        let proxy = tokio::task::spawn_blocking(move || {
-            let credential_store = SystemProxyCredentialStore::default();
-            super::settings_bridge::resolve_download_proxy_config_with_credentials(
-                &settings,
-                &credential_store,
-            )
+        let proxy = tokio::task::spawn_blocking(move || match password_override {
+            None | Some(ProxyPasswordUpdate::Unchanged) => {
+                let credential_store = SystemProxyCredentialStore::default();
+                super::settings_bridge::resolve_download_proxy_config_with_credentials(
+                    &settings,
+                    &credential_store,
+                )
+            }
+            Some(ProxyPasswordUpdate::Clear | ProxyPasswordUpdate::Detach) => {
+                super::settings_bridge::map_download_proxy_config(&settings, None)
+            }
+            Some(ProxyPasswordUpdate::Set(password)) => {
+                super::settings_bridge::map_download_proxy_config(&settings, Some(password))
+            }
         })
         .await
         .map_err(|error| format!("Network configuration task failed: {error}"))??;
@@ -471,6 +491,19 @@ pub(crate) struct UrlProbeResult {
 
 fn normalize_reqwest_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        if parsed.scheme() == "https" {
+            let host = parsed.host_str().unwrap_or("");
+            if !host.is_empty() {
+                let port = parsed
+                    .port_or_known_default()
+                    .map(|p| format!(":{p}"))
+                    .unwrap_or_default();
+                return format!("http://{host}{port}");
+            }
+        }
+        return trimmed.to_owned();
+    }
     if trimmed.contains("://") {
         trimmed.to_owned()
     } else {
@@ -1042,5 +1075,46 @@ mod tests {
         .await
         .expect("no_proxy host must bypass unreachable proxy");
         assert_eq!(bytes, b"direct");
+    }
+
+    #[test]
+    fn normalize_reqwest_proxy_url_rewrites_https_and_preserves_socks() {
+        assert_eq!(
+            normalize_reqwest_proxy_url("https://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            normalize_reqwest_proxy_url("127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            normalize_reqwest_proxy_url("socks5://127.0.0.1:7891"),
+            "socks5://127.0.0.1:7891"
+        );
+        assert_eq!(
+            normalize_reqwest_proxy_url("socks4://127.0.0.1:1080"),
+            "socks4://127.0.0.1:1080"
+        );
+    }
+
+    #[test]
+    fn build_http_client_accepts_socks5_and_https_manual_proxies() {
+        let socks_proxy = DownloadProxyConfig {
+            mode: DownloadProxyMode::Manual,
+            all_proxy: Some("socks5://127.0.0.1:1080".into()),
+            check_certificate: true,
+            ..DownloadProxyConfig::default()
+        };
+        build_http_client("SocksTest", Some(&socks_proxy))
+            .expect("reqwest with socks feature must build socks5 client");
+
+        let https_proxy = DownloadProxyConfig {
+            mode: DownloadProxyMode::Manual,
+            all_proxy: Some("https://127.0.0.1:7890".into()),
+            check_certificate: true,
+            ..DownloadProxyConfig::default()
+        };
+        build_http_client("HttpsProxyTest", Some(&https_proxy))
+            .expect("normalized https proxy URL must build client");
     }
 }

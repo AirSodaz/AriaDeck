@@ -50,7 +50,7 @@ pub use system_proxy::{
 };
 pub use tracker::{
     CURATED_TRACKER_LIST_URL, MAX_TRACKER_LIST_TEXT_CHARS, MAX_TRACKER_LIST_URL_CHARS,
-    TrackerListSettings, TrackerListSource,
+    MAX_TRACKER_SUBSCRIPTION_URLS, TrackerListPreset, TrackerListSettings, TrackerListSource,
 };
 pub use transfer::{FileAllocationSetting, SpeedLimitSettings, TransferPolicySettings};
 pub use ui::{

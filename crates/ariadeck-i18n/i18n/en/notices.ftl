@@ -29,6 +29,7 @@ notice-settings-speed = Speed limits saved.
 notice-settings-transfer-policy = Transfer policy saved.
 notice-settings-transfers = Transfer settings saved.
 notice-settings-tracker-refreshed = Tracker list refreshed ({ $count } entries).
+notice-settings-tracker-refreshed-partial = Tracker list refreshed ({ $count } entries), but { $failed } source(s) failed to download.
 notice-settings-notifications = Notification preferences saved.
 notice-settings-platform = Window and tray preferences saved.
 notice-settings-exported = Settings exported without credentials to { $path }.

@@ -573,6 +573,52 @@ fn tracker_list_settings_validate() {
     ));
     invalid.custom_url = Some("https://example.com/list.txt".into());
     invalid.validate().expect("https custom url ok");
+
+    let both = TrackerListSettings {
+        source: TrackerListSource::Both,
+        curated_presets: vec![TrackerListPreset::NgosangBest, TrackerListPreset::Xiu2Best],
+        custom_urls: vec![
+            "https://example.com/a.txt".into(),
+            "https://example.com/b.txt".into(),
+        ],
+        ..TrackerListSettings::default()
+    };
+    both.validate().expect("combined presets + multi-url ok");
+    assert_eq!(both.fetch_urls().len(), 4);
+
+    let empty_presets = TrackerListSettings {
+        source: TrackerListSource::Curated,
+        curated_presets: Vec::new(),
+        ..TrackerListSettings::default()
+    };
+    assert!(matches!(
+        empty_presets.validate(),
+        Err(SettingsError::MissingCuratedTrackerPreset)
+    ));
+}
+
+#[test]
+fn legacy_tracker_list_json_deserializes_with_default_preset_and_custom_url() {
+    let legacy_json = r#"{
+        "enabled": true,
+        "source": "custom",
+        "custom_url": "https://legacy.example/trackers.txt",
+        "auto_refresh": false,
+        "last_refreshed_at": 1700000000,
+        "list_text": "https://tracker.example/announce"
+    }"#;
+    let parsed: TrackerListSettings =
+        serde_json::from_str(legacy_json).expect("legacy tracker_list json must deserialize");
+    assert_eq!(parsed.curated_presets, vec![TrackerListPreset::NgosangBest]);
+    assert_eq!(
+        parsed.effective_custom_urls(),
+        vec!["https://legacy.example/trackers.txt".to_owned()]
+    );
+    assert_eq!(
+        parsed.fetch_urls(),
+        vec!["https://legacy.example/trackers.txt".to_owned()]
+    );
+    parsed.validate().expect("legacy tracker_list validates");
 }
 
 #[test]

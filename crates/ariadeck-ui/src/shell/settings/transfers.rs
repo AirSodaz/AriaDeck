@@ -6,6 +6,7 @@ impl AppShell {
     pub(super) fn request_tracker_list_refresh_with_draft(
         &mut self,
         draft: TrackerListSettingsView,
+        network_override: Option<Box<TrackerRefreshNetworkOverrideView>>,
         cx: &mut Context<Self>,
     ) {
         if self.pending_settings_save.is_some() || self.pending_tracker_refresh.is_some() {
@@ -22,19 +23,26 @@ impl AppShell {
                 cx.notify();
             });
         }
-        cx.emit(AppShellEvent::TrackerListRefreshRequested { request_id });
+        cx.emit(AppShellEvent::TrackerListRefreshRequested {
+            request_id,
+            network_override,
+        });
         cx.notify();
     }
 
     pub fn set_tracker_list_refresh_result(
         &mut self,
-        request_id: RequestId,
-        settings: Option<SettingsView>,
-        tracker_count: usize,
-        result: Result<(), OperationErrorView>,
-        auto: bool,
+        result: crate::TrackerListRefreshResultView,
         cx: &mut Context<Self>,
     ) {
+        let crate::TrackerListRefreshResultView {
+            request_id,
+            settings,
+            tracker_count,
+            failed_sources,
+            outcome,
+            auto,
+        } = result;
         if self.pending_tracker_refresh != Some(request_id) && !auto {
             return;
         }
@@ -47,20 +55,27 @@ impl AppShell {
                 });
             }
         }
-        match result {
+        match outcome {
             Ok(()) => {
                 if let Some(settings) = settings {
                     self.apply_settings(settings, None, cx);
                 }
                 if !auto {
-                    self.show_notice(
+                    let message = if failed_sources > 0 {
+                        self.t_args(
+                            "notice-settings-tracker-refreshed-partial",
+                            &[
+                                ("count", FluentValue::from(tracker_count as i64)),
+                                ("failed", FluentValue::from(failed_sources as i64)),
+                            ],
+                        )
+                    } else {
                         self.t_args(
                             "notice-settings-tracker-refreshed",
                             &[("count", FluentValue::from(tracker_count as i64))],
-                        ),
-                        false,
-                        cx,
-                    );
+                        )
+                    };
+                    self.show_notice(message, false, cx);
                 }
             }
             Err(error) => {
@@ -107,6 +122,15 @@ impl SettingsPanelView {
             self.settings_page.error = Some(OperationErrorView {
                 code: "settings.invalid_transfer_policy".into(),
                 summary: self.t("error-settings-invalid-transfer-policy"),
+                retryable: false,
+            });
+            cx.notify();
+            return;
+        }
+        if tl_dirty && let Err((code, key)) = tracker_list_draft.validate() {
+            self.settings_page.error = Some(OperationErrorView {
+                code: code.into(),
+                summary: self.t(key),
                 retryable: false,
             });
             cx.notify();
@@ -189,9 +213,10 @@ impl SettingsPanelView {
         TrackerListSettingsView {
             enabled: self.settings_page.draft_tracker_enabled,
             source: self.settings_page.draft_tracker_source,
-            custom_url: self
+            curated_presets: self.settings_page.draft_tracker_presets.clone(),
+            custom_urls: self
                 .settings_inputs
-                .tracker_custom_url
+                .tracker_custom_urls
                 .read(cx)
                 .value()
                 .trim()
@@ -216,12 +241,13 @@ impl SettingsPanelView {
         let tracker = self.settings.tracker_list.clone();
         self.settings_page.draft_tracker_enabled = tracker.enabled;
         self.settings_page.draft_tracker_source = tracker.source;
+        self.settings_page.draft_tracker_presets = tracker.curated_presets;
         self.settings_page.draft_tracker_auto_refresh = tracker.auto_refresh;
         if let Some(window) = window {
             self.settings_inputs
-                .tracker_custom_url
+                .tracker_custom_urls
                 .update(cx, |input, cx| {
-                    input.set_value(tracker.custom_url.clone(), window, cx);
+                    input.set_value(tracker.custom_urls.clone(), window, cx);
                 });
             self.settings_inputs
                 .tracker_list_text
@@ -256,6 +282,31 @@ impl SettingsPanelView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_tracker_preset(
+        &mut self,
+        preset: TrackerListPresetView,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_pending() {
+            return;
+        }
+        if let Some(pos) = self
+            .settings_page
+            .draft_tracker_presets
+            .iter()
+            .position(|item| *item == preset)
+        {
+            if self.settings_page.draft_tracker_presets.len() <= 1 {
+                return;
+            }
+            self.settings_page.draft_tracker_presets.remove(pos);
+        } else {
+            self.settings_page.draft_tracker_presets.push(preset);
+        }
+        self.settings_page.error = None;
+        cx.notify();
+    }
+
     pub(crate) fn toggle_tracker_list_auto_refresh(&mut self, cx: &mut Context<Self>) {
         if self.is_pending() {
             return;
@@ -266,16 +317,104 @@ impl SettingsPanelView {
         cx.notify();
     }
 
+    pub(crate) fn format_and_dedupe_tracker_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_pending() || self.pending_tracker_refresh {
+            return;
+        }
+        let raw = self
+            .settings_inputs
+            .tracker_list_text
+            .read(cx)
+            .value()
+            .to_string();
+        let parsed = ariadeck_domain::parse_tracker_list_detailed(&raw);
+        let formatted = ariadeck_domain::format_tracker_list_text(&parsed.trackers);
+        self.settings_inputs
+            .tracker_list_text
+            .update(cx, |input, cx| {
+                input.set_value(formatted, window, cx);
+            });
+        self.settings_page.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_tracker_list_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending() || self.pending_tracker_refresh {
+            return;
+        }
+        self.settings_inputs
+            .tracker_list_text
+            .update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        self.settings_page.error = None;
+        cx.notify();
+    }
+
     pub(crate) fn request_tracker_list_refresh(&mut self, cx: &mut Context<Self>) {
         if self.is_pending() || self.pending_tracker_refresh {
             return;
         }
         let draft = self.read_tracker_list_draft(cx);
+        if let Err((code, key)) = draft.validate() {
+            self.settings_page.error = Some(OperationErrorView {
+                code: code.into(),
+                summary: self.t(key),
+                retryable: false,
+            });
+            cx.notify();
+            return;
+        }
+        let (proxy_draft, password_update) = self.read_proxy_draft(cx);
+        let mirror_rules_draft = self.preview_draft_mirror_rules(cx);
+        let network_dirty = proxy_draft != self.settings.download_proxy
+            || !matches!(password_update, ProxyPasswordUpdateView::Unchanged)
+            || mirror_rules_draft != self.settings.mirror_rules;
+        let network_override = network_dirty.then(|| {
+            Box::new(TrackerRefreshNetworkOverrideView {
+                download_proxy: proxy_draft,
+                proxy_password: password_update,
+                mirror_rules: mirror_rules_draft,
+            })
+        });
         self.settings.tracker_list = draft.clone();
         self.pending_tracker_refresh = true;
         self.settings_page.error = None;
-        cx.emit(SettingsPanelEvent::RefreshTrackerList { draft });
+        cx.emit(SettingsPanelEvent::RefreshTrackerList {
+            draft: Box::new(draft),
+            network_override,
+        });
         cx.notify();
+    }
+
+    fn format_tracker_last_refreshed(&self, ts: i64) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(ts);
+        let seconds_ago = u64::try_from(now.saturating_sub(ts).max(0)).unwrap_or(0);
+        if seconds_ago < 60 {
+            self.t("settings-tracker-time-just-now")
+        } else if seconds_ago < 3_600 {
+            self.t_args(
+                "settings-tracker-time-minutes",
+                &[("count", FluentValue::from((seconds_ago / 60) as i64))],
+            )
+        } else if seconds_ago < 86_400 {
+            self.t_args(
+                "settings-tracker-time-hours",
+                &[("count", FluentValue::from((seconds_ago / 3_600) as i64))],
+            )
+        } else {
+            self.t_args(
+                "settings-tracker-time-days",
+                &[("count", FluentValue::from((seconds_ago / 86_400) as i64))],
+            )
+        }
     }
 
     pub(super) fn sync_speed_limit_fields_from_settings(
@@ -505,20 +644,23 @@ impl SettingsPanelView {
 
     fn render_settings_tracker_list(&mut self, cx: &mut Context<Self>) -> Div {
         let colors = self.theme.colors;
+        let mono_font_family = cx.theme().mono_font_family.clone();
         let pending = self.is_pending() || self.pending_tracker_refresh;
         let enabled = self.settings_page.draft_tracker_enabled;
         let auto_refresh = self.settings_page.draft_tracker_auto_refresh;
         let source = self.settings_page.draft_tracker_source;
-        let custom = source == TrackerListSourceView::Custom;
-        let tracker_count = self
+        let selected_presets = self.settings_page.draft_tracker_presets.clone();
+        let raw_list_text = self
             .settings_inputs
             .tracker_list_text
             .read(cx)
             .value()
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .count();
+            .to_string();
+        let parsed = ariadeck_domain::parse_tracker_list_detailed(&raw_list_text);
+        let tracker_count = parsed.trackers.len();
+        let has_list_text = !raw_list_text.trim().is_empty();
+        let has_diagnostics =
+            parsed.invalid_count > 0 || parsed.duplicate_count > 0 || parsed.truncated_count > 0;
         let last_refreshed = self.settings.tracker_list.last_refreshed_at;
         let source_selected = source.index();
         let source_panel = cx.entity().downgrade();
@@ -533,6 +675,7 @@ impl SettingsPanelView {
         .on_select(move |index, _window, cx| {
             let source = match index {
                 1 => TrackerListSourceView::Custom,
+                2 => TrackerListSourceView::Both,
                 _ => TrackerListSourceView::Curated,
             };
             source_panel
@@ -541,6 +684,8 @@ impl SettingsPanelView {
         });
         let enable_panel = cx.entity().downgrade();
         let auto_panel = cx.entity().downgrade();
+        let resize_panel = cx.entity().downgrade();
+        let input_height = self.tracker_list_input_height;
         settings_section_owned(self.t("settings-tracker-list"), colors)
             .child(
                 div()
@@ -571,17 +716,84 @@ impl SettingsPanelView {
                 source_control,
                 colors,
             ))
-            .when(custom, |section| {
+            .when(source.uses_curated(), |section| {
+                let mut preset_row = div().flex().flex_wrap().gap_2();
+                for preset in TrackerListPresetView::all() {
+                    let is_selected = selected_presets.contains(&preset);
+                    let mut button =
+                        KitButton::new(SharedString::from(format!("tracker-preset-{preset:?}")))
+                            .small()
+                            .compact()
+                            .label(self.t(preset.message_key()))
+                            .disabled(pending)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_tracker_preset(preset, cx);
+                            }));
+                    if is_selected {
+                        button = button.primary();
+                    }
+                    preset_row = preset_row.child(button);
+                }
+                section.child(
+                    div()
+                        .py_3()
+                        .max_w(px(760.0))
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.text_primary)
+                                        .child(self.t("settings-tracker-presets")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(colors.text_muted)
+                                        .child(self.t("settings-tracker-presets-desc")),
+                                ),
+                        )
+                        .child(preset_row),
+                )
+            })
+            .when(source.uses_custom(), |section| {
                 section.child(
                     div()
                         .pt_3()
                         .pb_3()
                         .max_w(px(760.0))
-                        .child(settings_labeled_input(
-                            self.t("settings-tracker-custom-url"),
-                            &self.settings_inputs.tracker_custom_url,
-                            colors,
-                        )),
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.text_secondary)
+                                .child(self.t("settings-tracker-custom-urls")),
+                        )
+                        .child(
+                            Textarea::new(&self.settings_inputs.tracker_custom_urls)
+                                .h(px(88.0))
+                                .font_family(mono_font_family.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child(self.t("settings-tracker-custom-urls-hint")),
+                        ),
                 )
             })
             .child(settings_section_row_owned(
@@ -622,13 +834,16 @@ impl SettingsPanelView {
                             )
                             .child(div().text_xs().text_color(colors.text_muted).child(
                                 match last_refreshed {
-                                    Some(ts) => self.t_args(
-                                        "settings-tracker-last-refreshed",
-                                        &[
-                                            ("count", FluentValue::from(tracker_count as i64)),
-                                            ("when", FluentValue::from(ts)),
-                                        ],
-                                    ),
+                                    Some(ts) => {
+                                        let when = self.format_tracker_last_refreshed(ts);
+                                        self.t_args(
+                                            "settings-tracker-last-refreshed",
+                                            &[
+                                                ("count", FluentValue::from(tracker_count as i64)),
+                                                ("when", FluentValue::from(when)),
+                                            ],
+                                        )
+                                    }
                                     None => self.t_args(
                                         "settings-tracker-never-refreshed",
                                         &[("count", FluentValue::from(tracker_count as i64))],
@@ -636,11 +851,144 @@ impl SettingsPanelView {
                                 },
                             )),
                     )
-                    .child(settings_labeled_input(
-                        self.t("settings-tracker-list-text"),
-                        &self.settings_inputs.tracker_list_text,
-                        colors,
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.text_secondary)
+                                            .child(self.t("settings-tracker-list-text")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                KitButton::new("format-dedupe-tracker-list")
+                                                    .ghost()
+                                                    .small()
+                                                    .compact()
+                                                    .label(self.t("settings-tracker-format-dedupe"))
+                                                    .accessibility_label(
+                                                        self.t(
+                                                            "settings-tracker-format-dedupe-aria",
+                                                        ),
+                                                    )
+                                                    .disabled(pending || !has_list_text)
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.format_and_dedupe_tracker_list(
+                                                                window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                KitButton::new("clear-tracker-list")
+                                                    .ghost()
+                                                    .small()
+                                                    .compact()
+                                                    .icon(gpui_kit::component::Icon::new(
+                                                        IconName::Trash2,
+                                                    ))
+                                                    .label(self.t("settings-tracker-clear"))
+                                                    .accessibility_label(
+                                                        self.t("settings-tracker-clear-aria"),
+                                                    )
+                                                    .disabled(pending || !has_list_text)
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.clear_tracker_list_text(
+                                                                window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("tracker-list-input-container")
+                                    .relative()
+                                    .w_full()
+                                    .child(
+                                        Textarea::new(&self.settings_inputs.tracker_list_text)
+                                            .h(px(input_height))
+                                            .font_family(mono_font_family),
+                                    )
+                                    .child(
+                                        resize_handle("tracker-list-resize-grip", Axis::Vertical)
+                                            .inside(HandleEdge::Trailing)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, e: &MouseDownEvent, _window, cx| {
+                                                        if e.click_count == 2 {
+                                                            this.tracker_resize_drag_origin = None;
+                                                            this.tracker_list_input_height =
+                                                                DEFAULT_TRACKER_LIST_INPUT_HEIGHT;
+                                                            cx.notify();
+                                                        } else {
+                                                            this.tracker_resize_drag_origin =
+                                                                Some((
+                                                                    e.position.y,
+                                                                    this.tracker_list_input_height,
+                                                                ));
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .on_drag(
+                                                ResizeTrackerListInput,
+                                                move |drag, _, window, cx| {
+                                                    let _ = resize_panel.update(cx, |this, _| {
+                                                        if this.tracker_resize_drag_origin.is_none()
+                                                        {
+                                                            this.tracker_resize_drag_origin =
+                                                                Some((
+                                                                    window.mouse_position().y,
+                                                                    this.tracker_list_input_height,
+                                                                ));
+                                                        }
+                                                    });
+                                                    cx.new(|_| drag.clone())
+                                                },
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .when(has_diagnostics, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.warning)
+                                .child(self.t_args(
+                                    "settings-tracker-list-diagnostics",
+                                    &[
+                                        (
+                                            "duplicates",
+                                            FluentValue::from(parsed.duplicate_count as i64),
+                                        ),
+                                        ("invalid", FluentValue::from(parsed.invalid_count as i64)),
+                                        (
+                                            "truncated",
+                                            FluentValue::from(parsed.truncated_count as i64),
+                                        ),
+                                    ],
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .text_xs()

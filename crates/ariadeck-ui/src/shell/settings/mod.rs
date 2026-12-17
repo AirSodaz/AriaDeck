@@ -24,6 +24,19 @@ const ANCHOR_TOGGLE_ZONE_HEIGHT: f32 = 120.0;
 const ANCHOR_RAIL_ANIM_MS: u64 = 200;
 const ANCHOR_TOGGLE_FADE_MS: u64 = 120;
 
+const DEFAULT_TRACKER_LIST_INPUT_HEIGHT: f32 = 180.0;
+const MIN_TRACKER_LIST_INPUT_HEIGHT: f32 = 112.0;
+const MAX_TRACKER_LIST_INPUT_HEIGHT: f32 = 420.0;
+
+#[derive(Clone)]
+struct ResizeTrackerListInput;
+
+impl Render for ResizeTrackerListInput {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 pub(super) enum SettingsPanelEvent {
     Close,
     SelectColorScheme(ColorSchemeView),
@@ -37,7 +50,8 @@ pub(super) enum SettingsPanelEvent {
     ImportSettings,
     ExportDiagnostics,
     RefreshTrackerList {
-        draft: TrackerListSettingsView,
+        draft: Box<TrackerListSettingsView>,
+        network_override: Option<Box<TrackerRefreshNetworkOverrideView>>,
     },
     SwitchProfile(String),
     SaveProfileCatalog {
@@ -70,6 +84,8 @@ pub(crate) struct SettingsPanelView {
     pub(crate) update_status: crate::UpdateStatusView,
     pub(crate) pending_settings_save_source: Option<SettingsSaveSource>,
     pub(crate) pending_tracker_refresh: bool,
+    pub(crate) tracker_list_input_height: f32,
+    tracker_resize_drag_origin: Option<(Pixels, f32)>,
     pub(crate) settings_page: SettingsPage,
     pub(crate) settings_inputs: SettingsInputs,
     pub(crate) search_input: Entity<InputState>,
@@ -195,10 +211,13 @@ impl SettingsPanelView {
         let max_connection = make_input("1-16".into(), false, window, cx);
         let split = make_input("5".into(), false, window, cx);
         let min_split_size = make_input("20M".into(), false, window, cx);
-        let tracker_custom_url =
-            make_input("https://example.com/trackers.txt".into(), false, window, cx);
+        let tracker_custom_urls_placeholder =
+            translator.t("settings-tracker-custom-urls-placeholder");
+        let tracker_custom_urls = cx
+            .new(|cx| TextareaState::new(window, cx).placeholder(tracker_custom_urls_placeholder));
+        let tracker_list_placeholder = translator.t("settings-tracker-list-placeholder");
         let tracker_list_text =
-            make_input("https://tracker.example/announce".into(), false, window, cx);
+            cx.new(|cx| TextareaState::new(window, cx).placeholder(tracker_list_placeholder));
         let category_name = make_input(
             translator.t("settings-category-name-placeholder").into(),
             false,
@@ -258,8 +277,6 @@ impl SettingsPanelView {
             &max_connection,
             &split,
             &min_split_size,
-            &tracker_custom_url,
-            &tracker_list_text,
             &category_name,
             &category_extensions,
             &header_preset_name,
@@ -282,17 +299,23 @@ impl SettingsPanelView {
             })
         })
         .collect::<Vec<_>>();
-        input_subs.push(cx.subscribe(
+        for textarea in [
             &header_preset_headers,
-            |this: &mut Self, _input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change)
-                    && this.pending_settings_save_source.is_none()
-                    && this.settings_page.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            },
-        ));
+            &tracker_custom_urls,
+            &tracker_list_text,
+        ] {
+            input_subs.push(cx.subscribe(
+                textarea,
+                |this: &mut Self, _input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && this.pending_settings_save_source.is_none()
+                        && this.settings_page.error.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         input_subs.push(cx.subscribe(
             &proxy_password,
             |this: &mut Self, _input, event: &InputEvent, cx| {
@@ -399,6 +422,7 @@ impl SettingsPanelView {
             next_draft_category_seq: 0,
             draft_tracker_enabled: settings.tracker_list.enabled,
             draft_tracker_source: settings.tracker_list.source,
+            draft_tracker_presets: settings.tracker_list.curated_presets.clone(),
             draft_tracker_auto_refresh: settings.tracker_list.auto_refresh,
             clear_proxy_password: false,
             editing_profile_id: None,
@@ -423,6 +447,8 @@ impl SettingsPanelView {
             update_status,
             pending_settings_save_source,
             pending_tracker_refresh,
+            tracker_list_input_height: DEFAULT_TRACKER_LIST_INPUT_HEIGHT,
+            tracker_resize_drag_origin: None,
             settings_page,
             settings_inputs: SettingsInputs {
                 directory,
@@ -443,7 +469,7 @@ impl SettingsPanelView {
                 max_connection,
                 split,
                 min_split_size,
-                tracker_custom_url,
+                tracker_custom_urls,
                 tracker_list_text,
                 category_name,
                 category_extensions,
@@ -585,6 +611,21 @@ impl SettingsPanelView {
                 input.set_placeholder(placeholder, window, cx);
             });
         }
+        for (entity, key) in [
+            (
+                &self.settings_inputs.tracker_custom_urls,
+                "settings-tracker-custom-urls-placeholder",
+            ),
+            (
+                &self.settings_inputs.tracker_list_text,
+                "settings-tracker-list-placeholder",
+            ),
+        ] {
+            let placeholder = self.t(key);
+            entity.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
     }
 
     pub(super) fn sync_context(
@@ -684,6 +725,7 @@ impl SettingsPanelView {
         self.settings_page.draft_browser_bridge = settings.browser_bridge;
         self.settings_page.draft_tracker_enabled = settings.tracker_list.enabled;
         self.settings_page.draft_tracker_source = settings.tracker_list.source;
+        self.settings_page.draft_tracker_presets = settings.tracker_list.curated_presets.clone();
         self.settings_page.draft_tracker_auto_refresh = settings.tracker_list.auto_refresh;
         if let Some(window) = window {
             self.refresh_placeholders(window, cx);
@@ -1697,6 +1739,20 @@ impl Render for SettingsPanelView {
             .on_action(cx.listener(|this, _: &SaveSettings, _window, cx| {
                 this.submit_active_settings_category(cx);
             }))
+            .on_drag_move(cx.listener(
+                |this, e: &DragMoveEvent<ResizeTrackerListInput>, _window, cx| {
+                    let Some((origin_y, origin_h)) = this.tracker_resize_drag_origin else {
+                        return;
+                    };
+                    let delta: f32 = (e.event.position.y - origin_y).into();
+                    let new_h = (origin_h + delta)
+                        .clamp(MIN_TRACKER_LIST_INPUT_HEIGHT, MAX_TRACKER_LIST_INPUT_HEIGHT);
+                    if (new_h - this.tracker_list_input_height).abs() > 0.01 {
+                        this.tracker_list_input_height = new_h;
+                        cx.notify();
+                    }
+                },
+            ))
             .role(Role::Main)
             .aria_label(self.t("settings-title"))
             .flex_1()
@@ -2043,8 +2099,15 @@ impl AppShell {
                 SettingsPanelEvent::ExportSettings => this.export_settings_file(window, cx),
                 SettingsPanelEvent::ImportSettings => this.import_settings_file(window, cx),
                 SettingsPanelEvent::ExportDiagnostics => this.export_diagnostics(window, cx),
-                SettingsPanelEvent::RefreshTrackerList { draft } => {
-                    this.request_tracker_list_refresh_with_draft(draft.clone(), cx);
+                SettingsPanelEvent::RefreshTrackerList {
+                    draft,
+                    network_override,
+                } => {
+                    this.request_tracker_list_refresh_with_draft(
+                        (**draft).clone(),
+                        network_override.clone(),
+                        cx,
+                    );
                 }
                 SettingsPanelEvent::SwitchProfile(profile_id) => {
                     this.request_switch_profile(profile_id.clone(), cx);

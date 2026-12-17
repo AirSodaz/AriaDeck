@@ -61,16 +61,29 @@ settings-integrity-check-disable = 关闭新下载的完整性校验
 settings-transfer-policy-hint = 同时下载数：影响当前与未来任务。连接数/分片/预分配/校验：默认仅作用于新下载。
 
 settings-tracker-list = BitTorrent 追踪器
-settings-tracker-list-desc = 可选的额外 announce 地址，作为 aria2 全局 bt-tracker 应用。仅在你点击刷新或开启自动刷新时才会联网下载。
+settings-tracker-list-desc = 可选的额外 announce 地址，作为 aria2 全局 bt-tracker 应用。仅在你点击刷新或开启自动刷新时才会联网下载（将使用客户端的网络代理与镜像改写设置）。
 settings-tracker-enabled = 应用额外追踪器
 settings-tracker-enabled-desc = 将下方列表推送到 aria2 的 bt-tracker，供新的 BitTorrent 下载使用。
 settings-tracker-enabled-aria = 启用额外 BitTorrent 追踪器
 settings-tracker-source = 列表来源
-settings-tracker-source-desc = 内置公开列表，或你提供的自定义 HTTPS 地址。
+settings-tracker-source-desc = 内置精选列表、自定义 HTTPS 订阅地址，或将两者合并使用。
 settings-tracker-source-aria = 追踪器列表来源
 settings-tracker-source-curated = 精选列表
 settings-tracker-source-custom = 自定义 URL
-settings-tracker-custom-url = 自定义列表 URL
+settings-tracker-source-both = 混合订阅
+settings-tracker-presets = 精选订阅源
+settings-tracker-presets-desc = 可多选内置公开列表，刷新时自动合并并去重。
+settings-tracker-preset-ngosang-best = ngosang · best
+settings-tracker-preset-ngosang-all = ngosang · all
+settings-tracker-preset-ngosang-best-ip = ngosang · best_ip
+settings-tracker-preset-xiu2-best = XIU2 · best
+settings-tracker-preset-xiu2-all = XIU2 · all
+settings-tracker-preset-xiu2-http = XIU2 · http
+settings-tracker-custom-urls = 自定义订阅 URL
+settings-tracker-custom-urls-placeholder =
+    https://example.com/trackers-1.txt
+    https://example.com/trackers-2.txt
+settings-tracker-custom-urls-hint = 每行一个 HTTPS 地址（最多 16 个）。刷新时会自动合并并去重。
 settings-tracker-auto-refresh = 每日自动刷新
 settings-tracker-auto-refresh-desc = AriaDeck 运行期间最多每天重新下载一次列表。默认关闭。
 settings-tracker-auto-refresh-aria = 每日自动刷新追踪器列表
@@ -78,8 +91,20 @@ settings-tracker-refresh = 立即刷新
 settings-tracker-refresh-aria = 从所选来源下载追踪器列表
 settings-tracker-last-refreshed = { $count } 个追踪器 · 上次刷新 { $when }
 settings-tracker-never-refreshed = { $count } 个追踪器 · 尚未刷新
+settings-tracker-time-just-now = 刚刚
+settings-tracker-time-minutes = { $count } 分钟前
+settings-tracker-time-hours = { $count } 小时前
+settings-tracker-time-days = { $count } 天前
 settings-tracker-list-text = 追踪器列表
-settings-tracker-list-hint = 每行一个 announce URL。可手动编辑或粘贴；启用后点击保存会应用到 aria2。
+settings-tracker-format-dedupe = 整理去重
+settings-tracker-format-dedupe-aria = 整理并去重追踪器列表
+settings-tracker-clear = 清空
+settings-tracker-clear-aria = 清空追踪器列表文本
+settings-tracker-list-placeholder =
+    https://tracker.example/announce
+    udp://tracker.example:80/announce
+settings-tracker-list-hint = 每行一个 announce URL（也支持粘贴逗号分隔格式）。点击刷新会用订阅结果替换此列表；启用后点击保存会应用到 aria2。
+settings-tracker-list-diagnostics = 检测到 { $duplicates } 条重复、{ $invalid } 条无效、{ $truncated } 条超出上限（应用时将自动忽略）。
 
 settings-notifications = 通知
 settings-volume = 通知级别

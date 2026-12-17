@@ -49,7 +49,7 @@ pub(crate) enum PersistenceCommand {
     /// tearing down and reconnecting to an updated or switched profile.
     DetachEngine,
     SaveSettings(Box<SettingsPersistenceRequest>),
-    CommitTrackerRefresh(TrackerRefreshCommit),
+    CommitTrackerRefresh(Box<TrackerRefreshCommit>),
     SwitchProfile(Box<ProfileSwitchRequest>),
     SaveProfileCatalog(Box<ProfileCatalogSaveJob>),
     SaveWindowGeometry(WindowGeometry),
@@ -61,6 +61,7 @@ pub(crate) struct TrackerRefreshCommit {
     pub(crate) draft: Option<TrackerListSettings>,
     pub(crate) next_list: TrackerListSettings,
     pub(crate) tracker_count: usize,
+    pub(crate) failed_sources: usize,
 }
 
 pub(crate) struct ProfileSwitchRequest {
@@ -178,7 +179,7 @@ pub(crate) fn spawn_persistence_worker(
                         &deps.profile_env_store,
                         active_profile_id,
                         sync.as_ref(),
-                        commit,
+                        *commit,
                     )
                     .await;
                     let _ = events.send(PersistenceEvent::TrackerListRefreshed(outcome));
@@ -581,6 +582,7 @@ pub(crate) async fn commit_tracker_refresh(
             request_id: commit.request_id,
             settings: None,
             tracker_count: commit.tracker_count,
+            failed_sources: commit.failed_sources,
             result: Err("Settings persistence is unavailable for this session.".into()),
             auto: commit.auto,
         };
@@ -595,7 +597,9 @@ pub(crate) async fn commit_tracker_refresh(
         if let Some(draft) = draft {
             settings.tracker_list.enabled = draft.enabled;
             settings.tracker_list.source = draft.source;
+            settings.tracker_list.curated_presets = draft.curated_presets;
             settings.tracker_list.custom_url = draft.custom_url;
+            settings.tracker_list.custom_urls = draft.custom_urls;
             settings.tracker_list.auto_refresh = draft.auto_refresh;
         }
         settings.tracker_list.list_text = next_list.list_text;
@@ -620,6 +624,7 @@ pub(crate) async fn commit_tracker_refresh(
                 request_id: commit.request_id,
                 settings: None,
                 tracker_count: commit.tracker_count,
+                failed_sources: commit.failed_sources,
                 result: Err(error),
                 auto: commit.auto,
             };
@@ -637,6 +642,7 @@ pub(crate) async fn commit_tracker_refresh(
             request_id: commit.request_id,
             settings: Some(settings),
             tracker_count: commit.tracker_count,
+            failed_sources: commit.failed_sources,
             result: Err(format!(
                 "Tracker list was saved but not applied to aria2: {}",
                 error.summary
@@ -649,6 +655,7 @@ pub(crate) async fn commit_tracker_refresh(
         request_id: commit.request_id,
         settings: Some(settings),
         tracker_count: commit.tracker_count,
+        failed_sources: commit.failed_sources,
         result: Ok(()),
         auto: commit.auto,
     }
@@ -1001,10 +1008,10 @@ mod tests {
         let refreshed = TrackerListSettings {
             enabled: true,
             source: TrackerListSource::Curated,
-            custom_url: None,
             auto_refresh: true,
             last_refreshed_at: Some(1_700_000_000),
             list_text: "https://a.example/announce\nudp://b.example:80/announce".into(),
+            ..TrackerListSettings::default()
         };
 
         let result = commit_tracker_refresh(
@@ -1018,6 +1025,7 @@ mod tests {
                 draft: Some(refreshed.clone()),
                 next_list: refreshed.clone(),
                 tracker_count: 2,
+                failed_sources: 0,
             },
         )
         .await;
