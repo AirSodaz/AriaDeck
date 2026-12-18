@@ -2,7 +2,7 @@
 
 **Status:** Product-ready core (MVP + download-manager surface). Landed: ACCESS-001, I18N-001 (en/zh-CN), SEC-001, PERF-001, RELEASE-001 (Windows/macOS/Linux).  
 **Last updated:** 2026-11-25
-**Stack:** Rust 1.100.1 (MSRV 1.96) · GPUI via `gpui-kit` 0.13.0 · aria2 JSON-RPC (WebSocket) · Tokio
+**Stack:** Rust 1.100.1 (MSRV 1.96) · GPUI via `gpui-kit` 1.0.0 · aria2 JSON-RPC (WebSocket) · Tokio
 
 Single source of truth for intent, architecture, contracts, and residual work. Prefer code when it diverges; update this file when scope or boundaries change.  
 **Next work:** [`docs/roadmap.md`](roadmap.md) · **Release:** [`docs/release.md`](release.md) · **i18n:** [`docs/i18n.md`](i18n.md) · **Browser bridge:** [`docs/browser-bridge.md`](browser-bridge.md)

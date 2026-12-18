@@ -32,7 +32,7 @@ fluent-bundle = "0.16.0"
 fluent-syntax = "0.12.0"
 futures = "0.3.31"
 futures-util = "0.3.31"
-gpui-kit = { version = "0.13.0", default-features = true }
+gpui-kit = { version = "1.0.0", default-features = true }
 image = { version = "0.25.10", default-features = false }
 interprocess = { version = "2.4.9", features = ["tokio"] }
 keyring = "4.1.5"
@@ -57,8 +57,8 @@ thiserror = "2.0.17"
 tokio = { version = "1.54.2", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 trash = "5.4.2"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 url = { version = "2.5.9", features = ["serde"] }
 unic-langid = { version = "0.9.6", features = ["macros"] }
@@ -66,7 +66,7 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 winreg = "0.56.0"
 # `deflate` is required to read upstream aria2 release archives (B4). The
 # diagnostic export still writes `Stored` entries only.
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
