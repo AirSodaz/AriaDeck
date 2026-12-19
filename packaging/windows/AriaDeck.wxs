@@ -1,6 +1,6 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?ifndef AppVersion ?>
-    <?define AppVersion = "0.2.5" ?>
+    <?define AppVersion = "0.2.6" ?>
   <?endif?>
   <?ifndef Platform ?>
     <?define Platform = "x64" ?>
